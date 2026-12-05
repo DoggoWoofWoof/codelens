@@ -1,0 +1,215 @@
+// One function (or class), explained from several sides: its steps, its data, who it works with, and how Python would say it.
+import { h, fill, icon, tile, button, choices, into, known, bus, prose, plural, base, clip, KIND, notice, points, still, pref } from "../lib.js";
+import { Graph, tip } from "./graph.js";
+
+const HOW = { call: "calls", new: "creates", render: "draws", ref: "mentions", http: "by web request", base: "builds on" };
+const HEAD = { decision: ["A choice", "config"], loop: ["Goes around", "again"], return: ["The answer", "check"], raise: ["Gives up with an error", "warn"], try: ["Careful", "warn"] };
+
+export class FunctionView {
+  constructor(cx) {
+    this.cx = cx;
+    this.who = h("div.who");
+    this.bar = h("div.bar");
+    this.main = h("div.wrap");
+    this.foot = h("div.foot", { hidden: true });
+    this.el = h("div.view");
+    this.graph = new Graph({ dir: "TB", gap: [24, 26] });
+    this.words = pref.get("steps", "words");
+    bus.on("at", p => this.nearPython(p));
+  }
+
+  show(now) {
+    if (!now.s) { fill(this.el, this.ask()); this.sid = null; return; }
+    const want = now.tab || "";
+    if (now.s === this.sid) {
+      if (want !== this.want) { this.want = want; this.tab(want); } else this.graph.shown();
+      return;
+    }
+    this.sid = now.s; this.want = want;
+    into(this.el, async mine => {
+      const s = await this.cx.p.get("symbol", { sid: now.s });
+      if (!mine()) return;
+      this.s = s;
+      fill(this.el, this.who, this.bar, this.main, this.foot);
+      this.head();
+      if (!this.cx.now.f) this.cx.show(s.path, s.span, true);
+      const kinds = this.tabs();
+      this.seg = choices(kinds, kinds.some(k => k[0] === want) ? want : kinds[0][0], k => this.cx.go({ tab: k }, true), "Ways to look at it");
+      fill(this.bar, this.seg, h("span.gap"), this.side = h("span", { style: { display: "flex", gap: "8px" } }));
+      this.tab(want);
+    }, "Reading the function…");
+  }
+
+  ask() {
+    const reading = this.cx.info.reading.filter(r => r.names.length).slice(0, 12);
+    return h("div.scroll", notice("Pick a function", "Click the small mark beside a function in the code, choose one from Ctrl+K, or start with one of these. They are the files the rest of the repository leans on most."),
+      h("div.notice", { style: { "margin-top": "0" } }, h("ul.rows", reading.map(r => h("li", h("button.row", { type: "button", onclick: () => this.cx.show(r.path, null) }, tile(r.role), h("b", base(r.path)), h("span.where", r.names.slice(0, 3).join(", "))))))));
+  }
+
+  tabs() {
+    const s = this.s;
+    if (s.kind === "class" || s.members?.length && !s.params) return [["parts", "Parts"], ["calls", "Links"], ["python", "In Python"], s.concepts.length && ["ideas", "Ideas in it"]].filter(Boolean);
+    if (["interface", "type", "enum", "struct"].includes(s.kind)) return [["parts", "Parts"], ["calls", "Links"]];
+    return [["steps", "Steps"], ["data", "Data"], ["calls", "Links"], ["python", "In Python"], s.concepts.length && ["ideas", `Ideas in it`]].filter(Boolean);
+  }
+
+  head() {
+    const s = this.s, cx = this.cx, up = s.owner;
+    const got = button(known.has(s.hash) ? "Understood" : "I understand this", () => { const on = known.toggle(s.hash); got.setAttribute("aria-pressed", String(on)); got.querySelector("span").textContent = on ? "Understood" : "I understand this"; }, { cls: "btn", icon: "check", on: known.has(s.hash), title: "Keeps track of your progress. If this code changes later, the mark goes away." });
+    fill(this.who,
+      h("header", tile(s.role, s.kind), h("h2", s.name, h("span", s.signature || "")),
+        s.screen && button("See it on screen", () => cx.go({ v: "screens", pg: s.sid }), { cls: "btn", icon: "screen" }),
+        s.model && button("See the network", () => cx.go({ v: "models", m: s.sid }), { cls: "btn", icon: "model" }), got),
+      h("p.soft.small", KIND[s.kind] || s.kind, up && [" of ", h("button.link", { type: "button", onclick: () => cx.fn(up.sid, up.path, up.span) }, up.name)], " in ", h("button.link", { type: "button", title: s.path, onclick: () => cx.show(s.path, s.span) }, `${s.path.split("/").slice(-2).join("/")}, line ${s.span[0]}`), `, ${plural(s.lines, "line")}`, s.async && ", runs while other work goes on (async)", s.decorators?.length > 0 && [", marked ", s.decorators.map((d, i) => [i ? ", " : "", h("code", d)])]),
+      h("p.say", prose(s.say)),
+      s.doc && !s.say.includes(s.doc.split("\n")[0]) && h("p.doc", { tabindex: "0" }, s.doc),
+      s.routes?.length > 0 && h("p.small", "Answers ", s.routes.map((r, i) => [i ? ", " : "", h("button.link.mono", { type: "button", onclick: () => cx.go({ v: "routes", r: r.id ?? null }) }, `${r.method} ${r.path}`)])));
+  }
+
+  tab(want) {
+    const kinds = this.tabs(), t = kinds.some(k => k[0] === want) ? want : kinds[0][0];
+    this.seg?.set(t);
+    this.foot.hidden = true;
+    this.walking = null; this.py = null;
+    fill(this.side);
+    this[t]();
+  }
+
+  // --------------------------------------------------------------------------- steps
+
+  steps() {
+    fill(this.side, button("Walk through it", () => this.walk(0), { cls: "btn", icon: "play", title: "One step at a time, choosing the way at every fork" }),
+      choices([["words", "Words", "What each step does, in plain English"], ["code", "Code", "The code of each step"]], this.words, k => { this.words = k; pref.set("steps", k); this.steps(); }, "Show steps as"));
+    into(this.main, async mine => {
+      const c = await this.cx.p.get("chart", { sid: this.sid });
+      if (!mine()) return;
+      if (c.nodes.length < 2) return notice("Nothing happens step by step here", "This one only describes something. The code on the right is all there is.");
+      this.chart = c;
+      fill(this.main, this.graph.el);
+      this.graph.opt = { ...this.graph.opt, dir: "TB", fit: "width", gap: [20, 26], floor: .72, path: this.s.path };
+      const order = new Map(c.nodes.map((n, i) => [n.id, i]));
+      this.graph.draw({
+        nodes: c.nodes.map(n => ({ id: n.id, el: this.step(n), path: this.s.path, span: n.kind === "start" ? null : n.span, spans: n.lines.length ? n.lines.map(l => l.span) : null })),
+        edges: c.edges.map(e => ({ from: e.from, to: e.to, label: e.label, back: order.get(e.to) <= order.get(e.from), weight: e.label === "yes" || e.label === "each" ? 3 : 1 })),
+      });
+    }, "Working out the steps…");
+  }
+
+  step(n) {
+    const path = this.s.path, show = sp => this.cx.show(path, sp);
+    if (n.kind === "start" || n.kind === "end") return h("button.steps-box.start", { type: "button", onclick: () => show(n.span) }, n.title || "done");
+    const [word, ic] = HEAD[n.kind] || [];
+    return h("div.steps-box." + n.kind, word && h("div.kindline", icon(ic, 11), word), n.lines.map(l => {
+      const b = points(h("button.sline", { type: "button", onclick: () => { show(l.span); this.graph.here(n.id, false); if (this.walking != null) this.walk(n.id, false); } }, this.words === "words" ? prose(l.text) : h("span.mono", l.code)), path, l.span);
+      tip(b, () => this.words === "words" ? h("code", l.code) : null);
+      return [b, l.calls?.length > 0 && h("div.callrow", l.calls.map(c => h("button", { type: "button", title: `See inside ${c.name}`, onclick: () => this.into(c.sid) }, icon("function", 10), c.name)))];
+    }));
+  }
+
+  async into(sid) { const s = await this.cx.p.get("symbol", { sid }); this.cx.fn(sid, s.path, s.span); }
+
+  /** Step through the chart by hand. Nothing runs: at a fork the reader says which way it goes. */
+  walk(id, move = true) {
+    const c = this.chart;
+    if (!c) return;
+    if (id === 0 || this.walking == null) this.trail = [];
+    if (move && this.walking != null && id !== 0) this.trail.push(this.walking);
+    this.walking = id;
+    const n = c.nodes.find(x => x.id === id), outs = c.edges.filter(e => e.from === id), shown = n.lines[0];
+    this.graph.here(id);
+    this.cx.show(this.s.path, n.span);
+    const label = e => outs.length === 1 && !e.label ? "Next step" : e.label ? e.label[0].toUpperCase() + e.label.slice(1) : "Carry on";
+    const words = n.kind === "start" ? [`${this.s.name} is called`, this.s.params?.length ? [" with ", this.s.params.map((p, i) => [i ? ", " : "", h("code", p.name)]), "."] : "."] : shown ? n.lines.map((l, i) => [i ? ". " : "", prose(l.text)]) : "The end: whoever called it carries on.";
+    this.foot.hidden = false;
+    const ways = outs.map((e, i) => button(label(e), () => this.walk(e.to), { cls: i ? "btn" : "main", icon: "next" }));
+    fill(this.foot, h("div.walkbar", button("", () => { const b = this.trail.pop(); this.walking = null; const t = this.trail; this.walk(b, false); this.trail = t; }, { icon: "back", title: "One step back", cls: "btn", off: !this.trail.length }), h("p", words), ways, !outs.length && button("From the start", () => this.walk(0), { cls: "main", icon: "again" }), button("", () => { this.walking = null; this.foot.hidden = true; this.graph.here(null); }, { icon: "close", title: "Stop walking", cls: "quiet" })));
+    ways[0]?.focus({ preventScroll: true });
+  }
+
+  // ---------------------------------------------------------------------------- data
+
+  data() {
+    into(this.main, async mine => {
+      const f = await this.cx.p.get("flow", { sid: this.sid });
+      if (!mine()) return;
+      if (f.nodes.length < 2 || !f.edges.length) return notice("No data moves between steps here", "Every step of this function stands on its own.");
+      const many = f.nodes.length > 90;
+      fill(this.main, this.graph.el);
+      this.graph.opt = { ...this.graph.opt, dir: "best", fit: "width", gap: [18, 34], floor: .7, path: this.s.path };
+      const text = n => { const i = n.writes.length === 1 && n.kind === "assign" ? n.text.indexOf(n.writes[0]) : -1; return i < 0 ? clip(n.text, 130) : [n.text.slice(0, i), h("span.wr", n.writes[0]), clip(n.text.slice(i + n.writes[0].length), 120)]; };
+      const ns = many ? f.nodes.slice(0, 90) : f.nodes, ids = new Set(ns.map(n => n.id));
+      this.graph.draw({
+        nodes: ns.map(n => ({ id: n.id, path: this.s.path, span: n.span, el: points(h("button.data-box." + n.kind, { type: "button", title: n.kind === "param" ? "Comes in from the caller" : n.kind === "outer" ? "Lives outside this function" : null, onclick: () => { this.cx.show(this.s.path, n.span); this.graph.here(n.id, false); } }, h("span", text(n))), this.s.path, n.span) })),
+        edges: f.edges.filter(e => ids.has(e.from) && ids.has(e.to)).map(e => ({ from: e.from, to: e.to, label: clip(e.vars.join(", "), 30), mono: true, back: e.to <= e.from && ns.find(n => n.id === e.from)?.kind !== "outer" })),
+      });
+      this.foot.hidden = false;
+      fill(this.foot, h("div.legend", h("span", "Each arrow is a variable: from the step that set it to the step that reads it."), h("span", { style: { color: "var(--p)" } }, "Solid orange: comes in from the caller."), h("span", { style: { color: "var(--p)" } }, "Dashed orange: lives outside."), many && h("span", `Only the first 90 of ${f.nodes.length} steps are drawn.`)));
+    }, "Following the data…");
+  }
+
+  // --------------------------------------------------------------------------- links
+
+  calls() {
+    const s = this.s;
+    into(this.main, async mine => {
+      const depth = pref.get("reach", "1"), c = await this.cx.p.get("calls", { sid: this.sid, up: depth, down: depth });
+      if (!mine()) return;
+      fill(this.side, choices([["1", "One step"], ["2", "Two"], ["3", "Three"]], depth, k => { pref.set("reach", k); this.calls(); }, "How far to look"));
+      const g = h("div", { style: { display: "flex", "flex-direction": "column", height: c.nodes.length > 12 ? "72%" : "58%", "flex": "none", "border-bottom": "1px solid var(--line)" } }, this.graph.el);
+      const row = (x, test) => h("li", points(h("button.row", { type: "button", onclick: () => x.use ? this.cx.show(x.use.path, x.use.span) : this.cx.fn(x.sid, x.path, x.span), ondblclick: () => this.cx.fn(x.sid, x.path, x.span), title: x.conf === 0 ? "A guess: only the name fits" : `${x.path}, line ${x.use?.span[0] ?? x.span[0]}` }, tile(x.role, x.kind), h("b", x.kind === "module" ? base(x.path) : x.name), h("span.where", [HOW[x.how] || "", x.times > 1 && ` ${x.times}×`, x.conf === 0 && " (guess)", test && " (test)"])), x.use?.path || x.path, x.use?.span));
+      const box = (t, why, list) => h("div", h("h3", t, " ", h("span", list.length || "")), list.length ? h("ul.rows", list.slice(0, 40).map(x => row(x, x.test))) : h("p.soft", why));
+      fill(this.main, h("div.scroll", { style: { display: "flex", "flex-direction": "column" } }, c.nodes.length > 1 && g, h("div.lists", box("Who uses it", "Nothing in this repository uses it directly. It may be started by a framework, by a person, or not at all.", s.callers), box("What it uses", "It uses nothing else from this repository.", s.callees),
+        c.libraries.length > 0 && h("div", h("h3", "From outside"), h("p", c.libraries.map((l, i) => [i ? " " : "", h("code", l)]))))));
+      if (c.nodes.length < 2) return;
+      this.graph.opt = { ...this.graph.opt, dir: "LR", fit: "all", gap: [12, 60], floor: .6, path: null };
+      this.graph.draw({
+        nodes: c.nodes.map(n => ({ id: n.id, path: n.path, span: n.span, el: h("button.place-box.small" + (n.id === c.root ? ".here" : ""), { type: "button", "data-role": n.role, title: `${n.path}, line ${n.span[0]}`, onclick: () => n.id === c.root ? this.cx.show(n.path, n.span) : this.cx.fn(n.id, n.path, n.span) }, h("header", tile(n.role, n.kind), h("b", n.name)), h("footer", h("span", base(n.path)), n.more > 0 && h("span", `+${n.more} more`))) })),
+        edges: c.edges.map(e => ({ from: e.from, to: e.to, guess: e.conf === 0, back: e.from === e.to, tip: `${this.nameOf(c, e.from)} ${HOW[e.kind] || "uses"} ${this.nameOf(c, e.to)}. Click to see where.`, act: () => this.cx.show(e.path, e.span) })),
+      });
+    }, "Finding who works with it…");
+  }
+
+  nameOf(c, id) { return c.nodes.find(n => n.id === id)?.name || "it"; }
+
+  // -------------------------------------------------------------------------- python
+
+  python() {
+    into(this.main, async mine => {
+      const d = await this.cx.p.get("python", { sid: this.sid });
+      if (!mine()) return;
+      if (!d.lines.length) return notice("This cannot be said in Python", "Only functions and classes can be rewritten.");
+      const rows = d.lines.map(([toks, a, b], i) => {
+        const r = points(h("button.ln", { type: "button", "data-n": String(i + 1), tabindex: "-1", onclick: () => a && this.cx.show(d.path, [a, 0, b, 999]) }, toks.map(t => typeof t === "string" ? t : h("span." + t[1], t[0]))), d.path, a ? [a, 0, b, 999] : null);
+        r.from = a; r.to = b;
+        return r;
+      });
+      this.py = { path: d.path, rows };
+      fill(this.main, h("p.hintline", { style: { background: "var(--paper)", "max-width": "none", "border-bottom": "1px solid var(--line)" } }, d.lang === "python" ? "This is already Python." : "The same steps the way Python would write them. It is for reading, not for running: names from the original language keep their own meaning. Hover a line to see where it comes from."), h("div.scroll", { style: { background: "var(--paper)" } }, h("div.py", rows)));
+    }, "Saying it in Python…");
+  }
+
+  nearPython(p) {
+    if (!this.py || !this.el.isConnected) return;
+    let first = null;
+    for (const r of this.py.rows) { const on = !!p && p.path === this.py.path && r.from <= p.line && p.line <= r.to; r.classList.toggle("near", on); if (on) first ||= r; }
+    if (first && p.pick) first.scrollIntoView({ block: "center", behavior: still() ? "auto" : "smooth" });
+  }
+
+  // ------------------------------------------------------------------------ the rest
+
+  ideas() {
+    fill(this.main, h("div.scroll", this.s.concepts.map(c => h("div.idea", h("div", h("h3", c.title), h("p", prose(c.text)), h("div.acts", { style: { "margin-top": "8px" } }, points(button(`See it on line ${c.span[0]}`, () => this.cx.show(this.s.path, c.span), { cls: "btn", icon: "next" }), this.s.path, c.span))), c.python && h("pre", c.python)))));
+  }
+
+  parts() {
+    const s = this.s, cx = this.cx;
+    const row = m => h("li", points(h("button.row", { type: "button", onclick: () => cx.fn(m.sid, m.path, m.span) }, tile(m.role, m.kind), h("b", m.name), h("span.where", `line ${m.span[0]}`), m.say && h("span.why", prose(m.say))), m.path, m.span));
+    const field = f => h("li", points(h("button.row", { type: "button", onclick: () => cx.show(s.path, f.span) }, icon("shapes", 12), h("b", f.name), h("span.where", clip(f.type || f.value || "", 60))), s.path, f.span));
+    const rel = (t, list) => list?.length > 0 && h("div", h("h3", t), h("ul.rows", list.map(b => b.sid ? row(b) : h("li", h("span.row", icon("outside", 12), h("b", b.name || b), h("span.where", "from outside"))))));
+    fill(this.main, h("div.scroll", h("div.lists",
+      s.fields?.length > 0 && h("div", h("h3", "What it holds ", h("span", s.fields.length)), h("ul.rows", s.fields.map(field))),
+      s.members?.length > 0 && h("div", h("h3", "What it can do ", h("span", s.members.length)), h("ul.rows", s.members.map(row))),
+      rel("Builds on", s.bases), rel(s.kind === "interface" ? "Implemented by" : "Built on by", s.children))));
+  }
+}
+

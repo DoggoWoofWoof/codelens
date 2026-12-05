@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; media-src 'self' blob:; form-action 'none'; base-uri 'none'">
+<style id="own">
+@layer cl-reset;
+@layer cl-reset { body { margin: 0; background: #fff; color: #111; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; } }
+#root { display: contents; }
+cl-x { display: inline; background: repeating-linear-gradient(135deg, rgb(140 150 145 / .22) 0 4px, rgb(140 150 145 / .1) 4px 8px); border-radius: 3px; padding: 0 .3em; color: inherit; cursor: help; }
+cl-box { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 48px; min-width: 60px; gap: 2px; padding: 8px 12px; box-sizing: border-box; border: 1px dashed rgb(120 135 128 / .8); color: inherit; font: 12px/1.35 system-ui, sans-serif; text-align: center; background: rgb(140 150 145 / .08); border-radius: 4px; }
+cl-box::before { content: attr(data-name); font-weight: 600; } cl-box::after { content: attr(data-note); opacity: .7; } cl-box[data-kind="chart"] { min-height: 180px; width: 100%; }
+cl-error { display: block; border: 1px solid #c22f30; background: #fdeceb; color: #7a1516; font: 12px/1.4 system-ui, sans-serif; padding: 8px 10px; margin: 4px 0; } cl-error::before { content: attr(data-name) " could not be drawn: "; font-weight: 600; }
+cl-img { display: inline-grid; place-items: center; min-width: 24px; min-height: 24px; overflow: hidden; background: linear-gradient(135deg, rgb(140 150 145 / .35), rgb(140 150 145 / .18)); color: inherit; font: 11px/1.2 system-ui, sans-serif; vertical-align: middle; } cl-img::before { content: attr(data-alt); opacity: .75; padding: 2px; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+#cl-ring, .cl-ring { position: fixed; pointer-events: none; z-index: 2147483647; outline: 2px solid #c99a00; outline-offset: 1px; background: rgb(255 216 74 / .28); border-radius: 2px; }
+#cl-name { position: fixed; z-index: 2147483647; pointer-events: none; background: #17201d; color: #fff; font: 600 12px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 1px 7px; border-radius: 3px; white-space: nowrap; }
+html.cl-pick, html.cl-pick * { cursor: crosshair !important; }
+</style>
+<style id="css"></style>
+<style id="more"></style>
+</head>
+<body>
+<div id="root"></div>
+<script src="frame.js"></script>
+</body>
+</html>
