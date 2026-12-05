@@ -18,6 +18,7 @@ from .patterns import IDEAS, Spotter, card as idea_card
 from .tour import is_test
 
 DOORS, OTHERS, PARTS = 6, 12, 6     # chapters for ways in, chapters for the rest, parts named in one chapter
+PRINTER = re.compile(r"(printer|formatter|stringer|dumper)s?$", re.I)
 POOL = 120                           # parts of a big repository looked over for ideas the chosen chapters miss
 SPLIT, CARDS = 3, 6                 # chapters one part may be split into by the ideas in it; idea boxes one chapter may hold
 FN = ("function", "method", "component", "hook")
@@ -558,7 +559,10 @@ class Learn:
         return subs + [main] if k in self.door_of else [main] + subs
 
     def strength(self, sp, k) -> dict:
-        """{idea: how many of the unit's parts show it}."""
+        """{idea: how many of the unit's parts show it}. A printer only shows an idea's data (etcdctl printing leases), so
+        it is never where the idea is taught."""
+        if PRINTER.search(k.rstrip(":").rsplit("::", 1)[-1].rsplit("/", 1)[-1].rsplit(".", 1)[0]):
+            return {}
         try:
             return {f["id"]: len(f["sids"]) for f in sp.unit(sorted(self.units[k]["sids"]))}
         except Exception:
@@ -645,7 +649,8 @@ class Learn:
 
     def to_json(self, what: str) -> dict | None:
         order = self.order()
-        doors = list(dict.fromkeys(k for k in order if k in self.door_of))[:DOORS]
+        first = set(list(self.door_of)[:DOORS])          # the ways in the walk ranks first, though some are taught last
+        doors = [k for k in dict.fromkeys(k for k in order if k in self.door_of) if k in first]
         rest = [k for k in order if k not in self.door_of and self.real(k)]
         dist = {}                                                          # how many steps from a way in
         todo = [(k, 0) for k in self.door_of]

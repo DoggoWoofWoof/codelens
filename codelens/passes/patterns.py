@@ -78,7 +78,8 @@ idea("backpropagation", "Backpropagation",
      "Going in reverse topological order means a value has collected gradient from all of its users before it passes any "
      "on. One backward sweep gives the derivative of the answer with respect to every value at once, which is why "
      "training a network with millions of weights is affordable.",
-     [["call:reversed call:reverse"], ["call:_backward call:backward call:_backward_fn"]], after=("chain_rule", "topological_sort"))
+     [["call:reversed call:reverse"], ["call:_backward call:backward call:_backward_fn"], ["attr:grad name:grad attr:*grad*"]],
+     after=("chain_rule", "topological_sort"))
 idea("neuron", "An artificial neuron",
      "Multiply each input by its own weight, add them up together with a bias, and pass the total through a non-linear "
      "function such as ReLU or tanh.",
@@ -443,13 +444,49 @@ idea("append_only_log", "An append-only log",
      "`fsync` is the promise that the bytes really reached the disk, so how often to call it is the classic speed-versus-"
      "safety setting.",
      [["call:fsync call:fdatasync call:*fsync* call:sync_all call:sync_data"], ["fn:*append* fn:*_log fn:log_* fn:*wal* fn:*aof* fn:*flush* fn:*journal*"],
-      ["call:write call:write_all call:fwrite call:*write*"]])
+      ["call:write call:write_all call:fwrite call:*write*"]],
+     [["cname:wal cname:*writeaheadlog* cname:*write_ahead_log*"]])
 idea("log_structured", "A log-structured store",
      "Every write, even an update or a delete, is added to the end of one file. A table in memory, the key directory, "
      "remembers where each key's latest value starts in the file, so a read is a single seek.",
      "Writing only at the end is the fastest thing a disk does, and a crash can only cut off the last entry. The price is "
      "dead space: old values stay in the file until compaction copies the live ones into a new file.",
      [["attr:keydir field:keydir name:keydir fn:*keydir* name:key_dir attr:key_dir"]], wide=True)
+idea("containers", "Containers: a process with its own view of the machine",
+     "A container is an ordinary process that the kernel gives its own view of the machine: its own list of processes, "
+     "network, host name and folders (namespaces), and a cap on the CPU and memory it may use (control groups).",
+     "It keeps programs apart almost as well as a virtual machine, yet starts in a blink and costs little, because nothing "
+     "is emulated: every container shares the one kernel.",
+     [["str:*clone_new* name:clone_new* attr:clone_new* call:unshare call:setns call:*.unshare call:*.setns "
+       "attr:linuxnamespace attr:pidnamespace attr:networknamespace attr:mountnamespace attr:utsnamespace attr:ipcnamespace "
+       "str:/proc/*/ns/*"],
+      ["str:*/cgroup* attr:cgroups attr:cgroupparent field:cgroupparent attr:cgroupspath field:cgroupspath "
+       "attr:cgroupnsmode field:cgroupnsmode attr:cgroupnamespace name:*cgroupmanager* attr:*cgroupdriver*"]], wide=True)
+idea("union_fs", "Layers seen as one folder",
+     "An image is a stack of read-only layers, each holding only the files that changed. The kernel shows the stack as one "
+     "folder, and each container writes into a thin layer of its own on top: a file is copied up only when it is first changed.",
+     "Many containers made from one image share its layers on disk, and starting one copies nothing.",
+     [["str:*lowerdir*"], ["str:*upperdir* str:*workdir* name:*upperdir* attr:*upperdir*"]], wide=True)
+idea("filter_score", "Placing work: filter, then score",
+     "To place a piece of work, first rule out every machine that cannot take it (the filters), then give each machine left "
+     "a score and pick the best one.",
+     "Hard rules and preferences stay apart, so a new rule is one more filter or one more scorer instead of a change to the "
+     "whole decision.",
+     [["fn:*filter* fn:*fit*"], ["fn:*score* fn:*prioritize*"], ["fn:*selecthost* fn:*select_host* fn:*bind*"]],
+     wide=True, langs=SYSTEMS + ("python",))
+idea("watch", "Watching for changes",
+     "Instead of asking again and again whether something changed, a client opens a watch, and the server sends it each "
+     "change as it happens, numbered so the client can pick up where it left off after a break.",
+     "Clients hear of a change at once, and the server is not flooded with questions whose answer is mostly 'nothing new'.",
+     [["fn:*watch* cname:*watch*"], ["name:rev name:startrev name:minrev field:minrev attr:minrev attr:currentrev "
+       "name:*revision* attr:*revision* field:*revision* name:*resourceversion* attr:*resourceversion*"]], wide=True)
+idea("leases", "Leases: a promise that runs out",
+     "A lease is granted for a while, its time to live. Whatever hangs on it (a key, a lock, a leader's term) goes away "
+     "when the lease runs out, unless its holder keeps renewing it.",
+     "A holder that crashes cannot say goodbye; with a lease the system notices anyway, because the renewals stop and the "
+     "lease ends by itself.",
+     [["cname:*lease* fn:*lease* name:*lease* attr:*lease*"], ["fn:*renew* fn:*keepalive* fn:*keep_alive* fn:*revoke*"],
+      ["name:ttl attr:ttl field:ttl name:*ttl attr:*ttl field:*ttl"]], wide=True)
 idea("log_rewrite", "Compacting the log",
      "A log only ever grows, so now and then it is rewritten as the shortest list of operations that rebuilds the current "
      "data, and the old log is thrown away.",
@@ -465,7 +502,8 @@ idea("eviction", "Making room: evicting keys",
      "When memory is full, keys are thrown out by a policy: least recently used, least frequently used, or soonest to expire.",
      "An exact least-recently-used order would need every key kept in order of use; sampling a few keys and evicting the "
      "best of them gets close for a fraction of the cost.",
-     [["fn:*evict*"], ["name:*lru* attr:*lru* fn:*lru* fn:*lfu* name:*lfu* name:maxmemory attr:maxmemory"]])
+     [["fn:*evict*"], ["name:lru* name:*lru name:*_lru* attr:lru* attr:*lru attr:*_lru* fn:lru* fn:*lru fn:*_lru* fn:*lruorlfu* "
+                       "name:lfu* name:*lfu name:*_lfu* attr:lfu* attr:*lfu fn:lfu* fn:*lfu fn:*_lfu* name:maxmemory attr:maxmemory"]])
 idea("lru_cache", "A cache that forgets the oldest",
      "Recent results are kept in an ordered table; each use moves an entry to the end, and when the table is full the "
      "entry at the front, the least recently used, is dropped.",
@@ -513,7 +551,7 @@ idea("mvcc", "Many versions at once (MVCC)",
      "Readers never wait for writers and writers never wait for readers, and each transaction sees one consistent snapshot "
      "even while others change the data.",
      [["fn:*visible* name:*visible*"], ["name:*version* attr:*version* name:txid attr:txid"], ["name:*txn* attr:*txn* name:*snapshot* attr:*snapshot* attr:active name:active"]],
-     after=("transactions",))
+     [["attr:generations"], ["fn:*compact*"], ["attr:revs name:atrev attr:modified"]], after=("transactions",))
 idea("btree", "A B-tree",
      "Keys are kept sorted in pages that each hold many keys. Inner pages hold keys that say which child to go down to; "
      "leaf pages hold the data. A full page splits in two and passes a key up to its parent.",
@@ -843,7 +881,7 @@ def fn_tokens(fn, selfs=("self", "this")) -> set:
             add("name:" + n.id.lower())
         elif t is ir.Const:
             v = n.value
-            if n.type in ("str", "char") and isinstance(v, str):
+            if n.type in ("str", "char") and isinstance(v, str) and len(SIGNS.findall(v[:200])) < 2:   # not a list of signs
                 add(("char:" if n.type == "char" else "str:") + v[:40].lower())
             elif n.type in ("int", "float"):
                 add("num:" + str(v).lower())
@@ -934,6 +972,9 @@ def _recursion(f, selfs, add):
                     add("postorder")
                     return
 
+
+# a string naming two or more signs ("fn:*evict* attr:maxmemory") lists signs, as this file does; it does not use them
+SIGNS = re.compile(r"(?:^|[\s\[\"'])(?:fn|param|deco|call|kw|attr|name|str|char|num|op|cname|field|base|method|dunder|ext|lang):[*\w/.]")
 
 class Spotter:
     """Finds the ideas in a repository's parts. One per walk: it remembers the tokens of every symbol it has read."""

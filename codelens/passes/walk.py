@@ -25,6 +25,10 @@ ROLE_SAY = {"page": "a page of the app", "route": "answers web requests", "model
             "shapes": "describes the shapes of the data", "script": "is run directly", "config": "holds settings", "test": "tests the rest", "logic": "does the work"}
 
 
+# names too plain to mean the README is naming a program when it says them: it says "main branch", "the server", "a client"
+PLAIN = {"main", "__main__", "index", "app", "server", "client", "cli", "cmd", "src", "lib", "run", "init", "core", "api", "bin"}
+
+
 class Walk:
     def __init__(self, project, start=None):
         self.p, self.lk = project, project.linker
@@ -114,7 +118,12 @@ class Walk:
 
         def said_at(d):
             stem = d["path"].rsplit("/", 1)[-1].lower()
-            for k in (d["path"].lower(), stem, stem.rsplit(".", 1)[0] if "." in stem else stem):
+            bare = stem.rsplit(".", 1)[0] if "." in stem else stem
+            keys = [d["path"].lower()] + ([stem, bare] if bare not in PLAIN else [])
+            if bare in ("main", "__main__") and "/" in d["path"]:         # cmd/dockerd/main.go is the program `dockerd`
+                folder = d["path"].rsplit("/", 2)[-2].lower()
+                keys += [folder] if folder not in PLAIN else []
+            for k in keys:
                 m = re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", text) if len(k) > 2 else None
                 if m:
                     return m.start()
@@ -132,7 +141,7 @@ class Walk:
         # the addresses a server answers come right after the server, biggest first
         routes.sort(key=lambda d: -reach[d["sid"]])
         at = next((i + 1 for i, d in enumerate(out) if d["kind"] == "server"), len(out))
-        out[at:at] = routes
+        out[at:at] = routes[:max(4, 14 - len(out))]          # a side server's many addresses must not push the programs out
         return out[:14]
 
     # ------------------------------------------------------------------ the route
