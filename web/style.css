@@ -387,11 +387,12 @@ ol.order { list-style: none; margin: 10px 0 0; padding: 0; }
 .o-chap b { font-weight: 600; } .o-chap-what { color: var(--soft); font-size: 12.5px; }
 .o-door > .btn { margin-top: 10px; }
 
-/* A hand-written guide: chapters in the order that is easiest to learn, each with the parts it is about */
+/* A guide, hand-written or worked out from the code: chapters in the order that is easiest to learn, each with the parts it is about */
 .o-guide { margin-top: 8px; }
 .o-chapters { margin: 8px 0 0; padding-left: 22px; } .o-chapters > li { margin: 0 0 14px; padding-left: 4px; }
 .o-chapters > li::marker { color: var(--mark); font-weight: 600; }
-.o-chapters h3 { font-size: 15px; margin: 0 0 2px; } .o-chapters p { margin: 0 0 6px; max-width: 72ch; }
+.o-chapters h3 { font-size: 15px; margin: 0 0 2px; }
+.o-chapters > li[data-kind="tests"] h3, .o-chapters > li[data-kind="helpers"] h3 { color: var(--soft); font-weight: 600; } .o-chapters p { margin: 0 0 6px; max-width: 72ch; }
 .o-told { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--mark); background: var(--mark-soft); border-radius: 0 4px 4px 0; max-width: 72ch; }
 .o-mem + .o-told { margin-left: 8px; font-size: 13px; }
 .o-more { margin-top: 10px; } .o-more > summary { cursor: pointer; color: var(--soft); }

@@ -26,9 +26,10 @@ export class OrderView {
     const cx = this.cx, w = this.w;
     const doors = w.starts || [];
     const at = (p, sp) => () => cx.show(p, sp || null);
+    const hand = w.guide && !w.guide.made;      // a guide written by hand says what the repository is better than the code can
     fill(this.main,
       h("h1", "Learn it in order"),
-      h("p.lead", prose(w.guide ? w.guide.what : w.purpose)), w.guide ? h("p.about", prose(w.guide.idea)) : w.about && h("p.about", prose(w.about)),
+      h("p.lead", prose(hand ? w.guide.what : w.purpose)), hand ? h("p.about", prose(w.guide.idea)) : w.about && h("p.about", prose(w.about)),
       h("p.order-how", "Reading one file after another shows the parts but not what they are for. This goes the other way: first how the program is used, then where each use enters the code, " +
         "then every part in the order the program reaches it, with the line that needs it and what sets it going. When the road enters a new file, a card says what the file is for and why its functions sit together."),
       this.usage(w, at),
@@ -58,14 +59,19 @@ export class OrderView {
     return h("section", h("h2", "How it is used"), h("p", "The commands the README gives, in its order, with what it says around them. Each one is matched to the file it runs, so you can follow it into the code."), all);
   }
 
-  /** A hand-written order to learn it in: the ideas built up from the smallest piece, each chapter with the parts it is about. */
+  /** An order to learn it in, the ideas built up from the smallest piece, each chapter with the parts it is about:
+   *  written by hand for a few repositories, worked out from the code for every other one. */
   guide(g, at) {
     const cx = this.cx;
     const open = p => p.sid ? () => cx.fn(p.sid, p.path, null) : at(p.path, p.span);
     return h("section.o-guide", h("h2", "Learn it in this order"),
-      h("p", "This guide was written by hand for this repository. It builds the ideas up from the smallest piece, the order that is easiest to learn in, which is not always the order the program runs in.",
-        g.source && [" It follows the order of ", h("a", { href: g.source.url, target: "_blank", rel: "noopener" }, g.source.text), "."]),
-      h("ol.o-chapters", g.chapters.map(c => h("li", h("h3", c.title), h("p", prose(c.say)),
+      g.made
+        ? [h("p", "This guide was worked out from the code, not written by hand. Each part comes after the parts it is built on, and the programs that put them to work come last. " +
+            "Its sentences are put together from the code, its docstrings and comments, and the README, so read it as a map of where to look and in what order; the steps below say how each part works."),
+          g.idea && h("p", prose(g.idea))]
+        : h("p", "This guide was written by hand for this repository. It builds the ideas up from the smallest piece, the order that is easiest to learn in, which is not always the order the program runs in.",
+          g.source && [" It follows the order of ", h("a", { href: g.source.url, target: "_blank", rel: "noopener" }, g.source.text), "."]),
+      h("ol.o-chapters", g.chapters.map(c => h("li", { "data-kind": c.kind || "" }, h("h3", prose(c.title)), h("p", prose(c.say)),
         c.parts.length > 0 && h("div.chips", c.parts.map(p => points(h("button.chip", { type: "button", onclick: open(p), title: p.path }, h("code", p.name)), p.path, p.span)))))));
   }
 

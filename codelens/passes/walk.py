@@ -14,6 +14,7 @@ from .. import ir
 from .context import CALLS, Context, names_used
 from .explain import DUNDER, Explainer, code, first_sentence, join_and, words
 from ..guides import find as guide_for
+from .learn import Learn
 from .usage import Usage, trigger
 from .tour import EXAMPLE, entry_points, file_roles, importance, is_test, overview, readme
 
@@ -28,12 +29,13 @@ class Walk:
     def __init__(self, project, start=None):
         self.p, self.lk = project, project.linker
         self.entries = project.once("entries", lambda: entry_points(project))
-        self.doors = [self.door(start, "the place you picked")] if start in self.lk.symbols else self.find_doors()
+        self.u = Usage(project)
+        self.cmds = self.u.commands()
+        self.picked = start in self.lk.symbols
+        self.doors = [self.door(start, "the place you picked")] if self.picked else self.find_doors()
         self.start = self.doors[0]["sid"] if self.doors else None
         self.steps, self.seen, self.files, self.left = [], set(), set(), Counter()
         self.opened, self._common, self.tools = set(), {}, {}
-        self.u = Usage(project)
-        self.cmds = self.u.commands()
         self.when, self._x, self.mixed = {}, {}, set()                         # (caller, callee) -> what sets the callee going there                                # classes whose methods are already on the walk
 
     def door(self, sid, why, kind="", name=""):
@@ -81,6 +83,11 @@ class Walk:
                 have.add(r.handler)
                 routes.append(self.door(r.handler, f"answers the web address {code(r.method + ' ' + r.path)}", "route", f"{r.method} {r.path}"))
         brought_in = {q for i in self.lk.file_imports.values() for q in i}
+        for c in self.cmds:
+            mod = f"{c['path']}::" if c.get("path") else ""
+            if c["kind"] == "run" and mod in self.lk.symbols and mod not in have and c["sid"] in (mod, "") and not is_test(c["path"]):
+                have.add(mod)
+                out.append(self.door(mod, "a script: it is run on its own, from the command line", "script"))
         for path, f in self.p.facts.items():
             mod = f"{path}::"
             if mod in have or mod not in self.lk.symbols or is_test(path) or path in brought_in or f.lang not in ("python", "ruby", "shell", "r", "javascript"):
@@ -112,11 +119,16 @@ class Walk:
                 if m:
                     return m.start()
             return None
+        ran = {}
+        for i, c in enumerate(self.cmds):
+            if c["kind"] == "run" and c.get("path"):
+                ran.setdefault(c["path"], i)
         for d in out:
             d["reach"] = reach[d["sid"]]
             d["said"] = said_at(d)
-        # what a person meets first comes first: the web page, then the README's order, then the biggest
-        out.sort(key=lambda d: (d["kind"] != "page", d["said"] is None, d["said"] or 0, -d["reach"], d["path"]))
+            d["ran"] = ran.get(d["path"])
+        # what a person meets first comes first: the web page, then the order the README runs things in, then the order it names them, then the biggest
+        out.sort(key=lambda d: (d["kind"] != "page", d["ran"] is None, d["ran"] or 0, d["said"] is None, d["said"] or 0, -d["reach"], d["path"]))
         # the addresses a server answers come right after the server, biggest first
         routes.sort(key=lambda d: -reach[d["sid"]])
         at = next((i + 1 for i, d in enumerate(out) if d["kind"] == "server"), len(out))
@@ -270,10 +282,17 @@ class Walk:
 
     # ------------------------------------------------------------------ the cards
 
-    def guide(self):
+    def guide(self, what=""):
+        """The hand-written guide when there is one, else one worked out from the code (learn.py)."""
         try:
-            return guide_for(self.p)
+            g = guide_for(self.p)
         except Exception:                                  # a guide is extra: the walk stands without it
+            g = None
+        if g:
+            return g
+        try:
+            return Learn(self, self.find_doors() if self.picked else self.doors).to_json(what)
+        except Exception:
             return None
 
     def door_card(self, d, n) -> dict:
@@ -446,7 +465,7 @@ class Walk:
         left = [{"sid": s, "name": self.lk.symbols[s].qual or self.lk.symbols[s].name, "path": self.lk.symbols[s].path} for s, _ in self.left.most_common(12) if s in self.lk.symbols]
         reached = sum(1 for s in self.seen if s in self.lk.symbols and self.lk.symbols[s].kind in ("function", "method", "component", "hook"))
         total = sum(1 for s in self.lk.symbols.values() if s.kind in ("function", "method", "component", "hook") and not is_test(s.path))
-        return {"purpose": o["summary"], "about": o["about"], "start": self.start, "starts": starts, "steps": self.steps, "commands": self.cmds, "guide": self.guide(),
+        return {"purpose": o["summary"], "about": o["about"], "start": self.start, "starts": starts, "steps": self.steps, "commands": self.cmds, "guide": self.guide(o["summary"]),
                 "left": left, "reached": reached, "total": total, "files": len(self.files)}
 
 
