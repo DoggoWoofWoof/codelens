@@ -442,8 +442,14 @@ idea("append_only_log", "An append-only log",
      "Appending is the fastest way to write to a disk, and a log never overwrites good data with half-written data. "
      "`fsync` is the promise that the bytes really reached the disk, so how often to call it is the classic speed-versus-"
      "safety setting.",
-     [["call:fsync call:fdatasync call:*fsync* call:sync_all call:sync_data"], ["fn:*append* fn:*log* fn:*wal* fn:*aof* fn:*flush* fn:*journal*"],
+     [["call:fsync call:fdatasync call:*fsync* call:sync_all call:sync_data"], ["fn:*append* fn:*_log fn:log_* fn:*wal* fn:*aof* fn:*flush* fn:*journal*"],
       ["call:write call:write_all call:fwrite call:*write*"]])
+idea("log_structured", "A log-structured store",
+     "Every write, even an update or a delete, is added to the end of one file. A table in memory, the key directory, "
+     "remembers where each key's latest value starts in the file, so a read is a single seek.",
+     "Writing only at the end is the fastest thing a disk does, and a crash can only cut off the last entry. The price is "
+     "dead space: old values stay in the file until compaction copies the live ones into a new file.",
+     [["attr:keydir field:keydir name:keydir fn:*keydir* name:key_dir attr:key_dir"]], wide=True)
 idea("log_rewrite", "Compacting the log",
      "A log only ever grows, so now and then it is rewritten as the shortest list of operations that rebuilds the current "
      "data, and the old log is thrown away.",
@@ -499,7 +505,8 @@ idea("transactions", "Transactions: all or nothing",
      "back to undo them.",
      "Without it, a crash or an error halfway through leaves the data half-changed; with it, everyone else only ever sees "
      "the before or the after.",
-     [["fn:*commit* method:commit"], ["fn:*rollback* method:rollback fn:*abort* fn:*discard*"]], [["fn:multicommand"], ["fn:execcommand"]], wide=True)
+     [["fn:commit fn:*_commit fn:*commit method:commit"], ["fn:*rollback* method:rollback fn:*abort* fn:*discard*"]], [["fn:multicommand"], ["fn:execcommand"]], wide=True,
+     no=("fn:*parse*commit* fn:*parse*rollback*",))          # reading the word COMMIT in a query is the parser's job
 idea("mvcc", "Many versions at once (MVCC)",
      "A write adds a new version of a value, tagged with the transaction that wrote it, instead of overwriting it. A "
      "transaction reads the newest version that was committed when it began.",
@@ -512,7 +519,7 @@ idea("btree", "A B-tree",
      "leaf pages hold the data. A full page splits in two and passes a key up to its parent.",
      "Each page is one read from disk, and with hundreds of keys per page a tree three or four levels deep holds millions "
      "of rows, so any key is a handful of reads away. Splitting upward keeps every leaf at the same depth.",
-     [["fn:*leaf* name:*leaf* attr:*leaf*"], ["fn:*split* call:*split*"], ["fn:*find* fn:*search* fn:*seek* fn:*lookup*"]],
+     [["fn:*leaf* name:*leaf* attr:*leaf*"], ["fn:*split* call:*split*"], ["fn:*find* fn:*search* fn:*seek* fn:*lookup* call:*search"]],
      after=("binary_search",), wide=True, langs=SYSTEMS)
 idea("pager", "Pages: the file in fixed-size blocks",
      "The database file is cut into pages of one size (often 4 KB). A page is read into memory the first time it is needed "
@@ -603,7 +610,7 @@ idea("doc_ids", "Every record gets an id",
      "updates and removals find documents by it.",
      "An id that never changes, and is never handed out twice, means a saved id can never end up pointing at a "
      "different document.",
-     [["fn:*next_id* attr:_next_id name:_next_id fn:*new_id*"]])
+     [["fn:*next_id attr:_next_id name:_next_id fn:*new_id"]])
 idea("query_cache", "Remembering answers until the data changes",
      "The results of recent searches are kept, keyed by the query, and every write empties that store.",
      "Asking the same question twice costs nothing the second time, and clearing on every write is the simplest rule "
@@ -695,7 +702,8 @@ idea("debounce", "Waiting for a pause",
 idea("background_work", "Work in the background",
      "Slow work runs on another thread or task, so the main one can keep answering; its result is picked up later.",
      "A server that waited for every slow job would freeze for everyone. The price is that data both sides touch needs a lock.",
-     [["call:threading.thread call:thread call:pthread_create call:threadpoolexecutor call:run_in_executor call:create_task call:spawn"]])
+     [["call:threading.thread call:thread call:pthread_create call:threadpoolexecutor call:run_in_executor call:create_task "
+       "call:*thread.spawn call:tokio.spawn call:*task.spawn call:*thread.scope call:*spawn_blocking"]])
 idea("locks", "Locks: one at a time",
      "Before touching shared data, a thread takes a lock; any other thread that wants it waits until it is released.",
      "Without it, two threads can interleave halfway through an update and leave the data broken in ways that happen only "

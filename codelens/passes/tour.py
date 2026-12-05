@@ -9,7 +9,7 @@ from .. import ingest
 from .concepts import LIBRARIES
 from .explain import Explainer, code, first_sentence, join_and, words
 
-TEST = re.compile(r"(^|/)(tests?|__tests__|spec|e2e|fixtures?|mocks?)(/|$)|(^|/)(test_[^/]*|[^/]*_test|conftest|[^/]*\.(test|spec|stories))\.\w+$|src/test/", re.I)
+TEST = re.compile(r"(^|/)(tests?|__tests__|spec|e2e|fixtures?|mocks?|[^/]*testing|testutils?|testdata)(/|$)|(^|/)(test_[^/]*|[^/]*_test|conftest|[^/]*\.(test|spec|stories))\.\w+$|src/test/", re.I)
 CONFIG = re.compile(r"(^|/)([^/]*\.config\.\w+|setup\.py|\.?eslintrc\.\w+|jest\.setup\.\w+|[^/]*\.d\.ts|reportWebVitals\.\w+|setupTests\.\w+)$")
 NICE_LANG = {"python": "Python", "javascript": "JavaScript", "typescript": "TypeScript", "java": "Java", "c": "C", "go": "Go", "rust": "Rust"}
 EXAMPLE = re.compile(r"(^|/)_?(examples?|demos?|benches|scripts|tools|hack)(/|$)")

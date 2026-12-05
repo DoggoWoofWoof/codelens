@@ -18,7 +18,7 @@ from .patterns import IDEAS, Spotter, card as idea_card
 from .tour import is_test
 
 DOORS, OTHERS, PARTS = 6, 12, 6     # chapters for ways in, chapters for the rest, parts named in one chapter
-POOL = 40                           # parts of a big repository looked over for ideas the chosen chapters miss
+POOL = 120                           # parts of a big repository looked over for ideas the chosen chapters miss
 SPLIT, CARDS = 3, 6                 # chapters one part may be split into by the ideas in it; idea boxes one chapter may hold
 FN = ("function", "method", "component", "hook")
 DOOR_TITLE = {"library": "Using it as a library", "page": "The page", "route": "Answering requests", "server": "Answering requests", "notebook": "Trying it out", "script": "Running it"}
@@ -70,12 +70,12 @@ class Learn:
         self.doors = doors
         self.units, self.of, self.alias = {}, {}, {}                       # unit key -> unit; symbol id -> its unit's key
         self.fronts = {d["path"] for d in doors if d.get("kind") == "library"}   # a library's front file uses what it hands out
-        classes = {c for c in self.lk.classes if c in self.lk.symbols and not is_test(self.lk.symbols[c].path)}
+        classes = {c for c in self.lk.classes if c in self.lk.symbols and not is_test(self.lk.symbols[c].path) and not self.testy(c)}
         # a class with no methods of its own only gives data a shape (`Call`, `GPTConfig`, a C struct): it is taught with its file
         self.shapes = {c for c in classes if not self.methods(c)}
         classes -= self.shapes
         for sid, s in self.lk.symbols.items():
-            if is_test(s.path) or s.kind == "variable":
+            if is_test(s.path) or s.kind == "variable" or self.testy(sid):
                 continue
             key = self.home(sid, classes)
             u = self.units.get(key)
@@ -93,6 +93,11 @@ class Learn:
                 self.door_of[k] = d
         self._helper, self.met, self.group = {}, [], {}
         self.home = {}                                                     # idea -> the unit that shows it most, where it is taught
+
+    @staticmethod
+    def testy(sid) -> bool:
+        """A part that only serves the tests though it sits beside the code (`TestRunner` in a Rust file's `mod tests`)."""
+        return any(re.match(r"(Test[A-Z_]\w*|Tests?|tests?)$", b) for b in sid.partition("::")[2].split("."))
 
     def methods(self, c) -> list:
         info = self.lk.classes.get(c)
@@ -188,7 +193,10 @@ class Learn:
         """Way in by way in, in the order a person uses them: first everything that way in relies on, each unit after what it builds on
         and, among those ready, the biggest foundation first; the way in itself last. A loop of units leaning on each other is cut at its heaviest."""
         done, out = set(), []
-        for i, d in enumerate(self.doors + [None]):
+        # a program that leads to no other part (it uses its library through a name the linker cannot follow) comes after the
+        # parts no way in reaches, so the library it shares with the other programs is taught first
+        alone = lambda d: len(self.doors) > 1 and not any(not self.helper(v) for v in self.deps.get(self.of.get(d["sid"]), {}))
+        for i, d in enumerate([d for d in self.doors if not alone(d)] + [None] + [d for d in self.doors if alone(d)]):
             if d is None:                                      # parts no way in reaches (a library's extras, imported on their own)
                 root = None
                 todo = [k for k in self.units if self.real(k) and k not in done and not self.helper(k)]
@@ -411,7 +419,7 @@ class Learn:
         if kind == "library":
             names = [(q, x) for q, v in self.lk.file_imports.get(d["path"], {}).items() if isinstance(v, (list, tuple, set)) for x in v if not x.startswith("_")]
             names = [x for q, x in sorted(names, key=lambda qx: (f"{qx[0]}::{qx[1]}" not in self.lk.classes, -self.callers(f"{qx[0]}::{qx[1]}")))]   # classes, the most used first
-            pkg = d["path"].rsplit("/", 2)[-2]
+            pkg = self.lib_name(d["path"])
             if names and d["path"].endswith(".py"):
                 bits.append(f"Other programs use it by writing {code(f'from {pkg} import ' + ', '.join(names[:4]))}" + (f", and {len(names) - 4} more name{'s' if len(names) > 5 else ''}" if len(names) > 4 else "") + ".")
             bits.append(self.ties(k, n))
@@ -443,6 +451,16 @@ class Learn:
             bits.append("In order, it: " + " → ".join(chapters[:8]) + ".")
         bits.append(self.ties(k, n))
         return {"title": f"{DOOR_TITLE.get(kind, 'Running it')}: `{name}`", "say": " ".join(b for b in bits if b), "parts": self.parts(k), "kind": "door"}
+
+    def lib_name(self, path) -> str:
+        """What other programs call a library: its Go package, else its folder (a Rust crate's, above `src/`), else the repository."""
+        f = self.p.facts.get(path)
+        if f is not None and f.lang == "go" and getattr(f, "package", ""):
+            return f.package
+        bits = path.split("/")[:-1]
+        if bits and bits[-1] == "src":
+            bits = bits[:-1]
+        return bits[-1] if bits else (self.p.name or "").rstrip("/").rsplit("/", 1)[-1]
 
     # ------------------------------------------------------------------ the ideas
 

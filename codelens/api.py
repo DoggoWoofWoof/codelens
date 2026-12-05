@@ -217,6 +217,8 @@ def drive_screen(p, body, key):
         if do == "poke":
             return s.poke(body.get("comp"), body.get("at"), body.get("value"))
         if do == "flip":
+            if str(body.get("key")).count(":") < 2:
+                raise Stop(400, "That is not a choice on this page.")
             r = s.flip(str(body.get("key")), bool(body.get("value")))
             if r is not None:
                 return r

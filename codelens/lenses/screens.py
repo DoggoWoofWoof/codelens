@@ -65,7 +65,7 @@ def entries(project) -> list:
                 elif leaf in ("registerRootComponent",) and n.args:
                     out.append((p, ir.JSX(n.span, "App", n.args[0], [], []), n.span))
         return out
-    return project.once("starts", make)
+    return project.once("react_roots", make)
 
 
 def shell(project, path) -> bool:
