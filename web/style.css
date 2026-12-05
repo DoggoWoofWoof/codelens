@@ -370,3 +370,29 @@ ol.order { list-style: none; margin: 10px 0 0; padding: 0; }
 .o-tools { margin-top: 5px; }
 .order-text button.inl { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
 @media (max-width: 560px) { .o-step { margin-left: calc(var(--d, 0) * 6px); } .o-mem { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+
+/* How it is used: commands in the README's words; each way in with what sets it going, its settings and its chapters */
+.cmds h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--soft); margin: 14px 0 4px; }
+.cmds ul { list-style: none; margin: 0; padding: 0; } .cmd { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cmd-said { max-width: 72ch; margin: 2px 0; }
+.cmd-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 4px 0; min-width: 0; }
+.cmd-line code { display: block; max-width: 100%; overflow-x: auto; white-space: pre; padding: 5px 9px; border-radius: 4px; background: var(--paper); border: 1px solid var(--line); font: 12.5px var(--mono); }
+.o-when { display: flex; gap: 6px; align-items: baseline; margin-top: 6px; max-width: 72ch; } .o-when svg { flex: 0 0 auto; color: var(--mark); position: relative; top: 1px; }
+.o-run { margin-top: 8px; }
+.o-opts { margin-top: 8px; } .o-opts p { margin: 4px 0; max-width: 72ch; }
+.o-opts details { margin: 4px 0; } .o-opts summary { cursor: pointer; color: var(--soft); }
+.o-opts ul { margin: 4px 0 0; padding-left: 18px; } .o-sets li { margin: 1px 0; }
+.o-outline { margin-top: 10px; } .o-outline ol { margin: 4px 0 0; padding-left: 22px; } .o-outline li { margin: 2px 0; }
+.o-chap { display: grid; gap: 0 8px; text-align: left; width: 100%; padding: 2px 4px; border-radius: 4px; } .o-chap:hover { background: var(--mark-soft); }
+.o-chap b { font-weight: 600; } .o-chap-what { color: var(--soft); font-size: 12.5px; }
+.o-door > .btn { margin-top: 10px; }
+
+/* A hand-written guide: chapters in the order that is easiest to learn, each with the parts it is about */
+.o-guide { margin-top: 8px; }
+.o-chapters { margin: 8px 0 0; padding-left: 22px; } .o-chapters > li { margin: 0 0 14px; padding-left: 4px; }
+.o-chapters > li::marker { color: var(--mark); font-weight: 600; }
+.o-chapters h3 { font-size: 15px; margin: 0 0 2px; } .o-chapters p { margin: 0 0 6px; max-width: 72ch; }
+.o-told { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--mark); background: var(--mark-soft); border-radius: 0 4px 4px 0; max-width: 72ch; }
+.o-mem + .o-told { margin-left: 8px; font-size: 13px; }
+.o-more { margin-top: 10px; } .o-more > summary { cursor: pointer; color: var(--soft); }
+.o-then { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--soft); max-width: 72ch; }

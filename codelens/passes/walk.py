@@ -13,6 +13,8 @@ from collections import Counter
 from .. import ir
 from .context import CALLS, Context, names_used
 from .explain import DUNDER, Explainer, code, first_sentence, join_and, words
+from ..guides import find as guide_for
+from .usage import Usage, trigger
 from .tour import EXAMPLE, entry_points, file_roles, importance, is_test, overview, readme
 
 LIMIT = 80          # steps in one walk: enough to see the shape of a program, few enough to finish
@@ -29,7 +31,10 @@ class Walk:
         self.doors = [self.door(start, "the place you picked")] if start in self.lk.symbols else self.find_doors()
         self.start = self.doors[0]["sid"] if self.doors else None
         self.steps, self.seen, self.files, self.left = [], set(), set(), Counter()
-        self.opened, self._common, self.tools = set(), {}, {}                                # classes whose methods are already on the walk
+        self.opened, self._common, self.tools = set(), {}, {}
+        self.u = Usage(project)
+        self.cmds = self.u.commands()
+        self.when, self._x, self.mixed = {}, {}, set()                         # (caller, callee) -> what sets the callee going there                                # classes whose methods are already on the walk
 
     def door(self, sid, why, kind="", name=""):
         s = self.lk.symbols[sid]
@@ -147,9 +152,27 @@ class Walk:
             got = self._common[sid] = len(callers) >= 8 and len({self.lk.symbols[c].path for c in callers}) >= 2
         return got
 
+    def trig(self, sid, span, kind="call"):
+        """What sets the code at `span` (inside `sid`) going, when it is not simply run in order: a click, an event, a timer, a thread."""
+        got = self._x.get(sid)
+        if got is None:
+            s = self.lk.symbols[sid]
+            d = self.p.detail(s.path)
+            body = d.file.body if sid.endswith("::") else getattr(d.functions.get(sid), "body", None)
+            got = self._x[sid] = (Explainer(self.p, d), body)
+        x, body = got
+        if not body:
+            return None
+        try:
+            r = trigger(x, body, span, kind)
+        except Exception:
+            return None
+        return r[0] if r else None
+
     def kids(self, sid):
-        """What a function sets to work, in the order its code does it, each once: ('fn', function) or ('class', class it makes)."""
-        out, done = [], set()
+        """What a function sets to work, in the order its code does it, each once: ('fn', function) or ('class', class it makes).
+        A function handed to something that runs it later (`addEventListener("hashchange", route)`) counts too, with what sets it going."""
+        out, done, direct = [], set(), set()
         if sid.endswith(("html::", "htm::")):
             for q in self.lk.file_imports.get(sid[:-2], ()):
                 if f"{q}::" in self.lk.symbols and not q.endswith("theme.js"):
@@ -157,9 +180,24 @@ class Walk:
             return out
         for e in sorted(self.lk.out.get(sid, ()), key=lambda e: (e.span[0], e.span[1])):
             s = self.lk.symbols.get(e.dst)
+            if e.kind == "ref" and s is not None and e.conf > 0 and s.kind in ("function", "method") and e.dst != sid and not is_test(s.path):
+                w = self.trig(sid, e.span, "ref")
+                if w and e.dst not in done:
+                    done.add(e.dst)
+                    self.when[(sid, e.dst)] = w
+                    out.append(("fn", e.dst, e))
+                continue
             if e.kind not in CALLS or s is None or is_test(s.path) or e.conf == 0:
                 continue
+            w = self.trig(sid, e.span) if e.kind in ("call", "new") else None
             cls = self.owner(s) if e.kind in ("call", "new") else None
+            key = cls or e.dst
+            if w is None:
+                direct.add(key)
+            elif (sid, key) not in self.when:
+                self.when[(sid, key)] = w
+            elif w not in self.when[(sid, key)] and self.when[(sid, key)].count(", or ") < 2 and (sid, key) not in self.mixed:
+                self.when[(sid, key)] += f", or {w}"
             if cls:
                 if cls not in done and cls not in self.opened:
                     done.add(cls)
@@ -172,6 +210,13 @@ class Walk:
                 continue
             done.add(e.dst)
             out.append(("fn", e.dst, e))
+        for _, i, _ in out:                                 # called directly and also handed over: say both
+            w = self.when.get((sid, i))
+            if w and i in direct and (sid, i) not in self.mixed:
+                self.mixed.add((sid, i))
+                me = self.lk.symbols[sid]
+                self.when[(sid, i)] = (f"as soon as {code(me.path.rsplit('/', 1)[-1])} is loaded, and again {w}" if me.kind == "module"
+                                       else f"{w}; {code(me.qual or me.name)} also calls it directly")
         return out
 
     def run(self):
@@ -184,8 +229,7 @@ class Walk:
                 continue
             if d["sid"] in self.seen:
                 continue
-            if len(self.doors) > 1:
-                self.steps.append({"kind": "door", "n": n + 1, "of": len(self.doors), **{k: d[k] for k in ("sid", "path", "name", "why")}, "type": d["kind"]})
+            self.steps.append(self.door_card(d, n))
             share = LIMIT if len(self.doors) == 1 else max(6, round(LIMIT * reach[d["sid"]] / total))
             self.run_from(d["sid"], min(LIMIT, len(self.steps) + share))
 
@@ -225,6 +269,31 @@ class Walk:
                 self.left[sid] += 1
 
     # ------------------------------------------------------------------ the cards
+
+    def guide(self):
+        try:
+            return guide_for(self.p)
+        except Exception:                                  # a guide is extra: the walk stands without it
+            return None
+
+    def door_card(self, d, n) -> dict:
+        kind = d["kind"]
+        run = [c for c in self.cmds if c["kind"] in ("run", "test") and c["path"] == d["path"]][:6]
+        users = sorted({q for q, i in self.lk.file_imports.items() if d["path"] in i and q != d["path"] and not is_test(q)})
+        when = {"page": "when the browser opens the page", "route": f"when a request for {d['name']} arrives: the browser (or another program) asks for that address",
+                "server": "when you run it: it sets up the server, which then waits for requests", "notebook": "when you run its cells, one at a time"}.get(kind, "when you run it")
+        try:
+            opts = self.u.options(d["sid"]) if kind not in ("route", "page") else {}
+        except Exception:
+            opts = {}
+        try:
+            outline = self.u.outline(d["sid"])
+        except Exception:
+            outline = []
+        if kind == "server" and users and not run:
+            when = f"when {join_and([code(u) for u in users[:3]])} sets it going: it sets up the server, which then waits for requests"
+        return {"kind": "door", "n": n + 1, "of": len(self.doors), **{k: d[k] for k in ("sid", "path", "name", "why")}, "type": kind, "when": when,
+                "run": run, "default": "" if run or kind == "route" or kind == "server" and users else self.u.default(d["sid"]), "options": {k: v for k, v in opts.items() if v}, "outline": outline}
 
     def say(self, sid) -> str:
         s = self.lk.symbols[sid]
@@ -266,9 +335,15 @@ class Walk:
         s = self.lk.symbols[sid]
         name = s.path.rsplit("/", 1)[-1] if s.kind == "module" else s.qual or s.name
         callers = {e.src for e in self.lk.inc.get(sid, ()) if e.kind in CALLS and e.src != sid}
+        when = self.when.get((parent, sid), "")
+        here = self.why_here(sid, parent, edge)
+        if when and parent and edge is not None and (parent, sid) not in self.mixed:
+            # the line around it only hands it over (to a button, a listener, a thread); what matters is what sets it going
+            ps = self.lk.symbols[parent]
+            here = {"text": f"{code(ps.qual or ps.name)} hands it over here, to be run {when}.", "notes": here.get("notes", []), "path": ps.path, "span": edge.span}
         return {"kind": "step", "sid": sid if s.kind != "module" else "", "name": name, "what": s.kind, "path": s.path, "span": s.span, "depth": depth,
                 "from": (self.lk.symbols[parent].qual or self.lk.symbols[parent].name) if parent else "", "say": self.say(sid),
-                "here": self.why_here(sid, parent, edge), "also": max(0, len(callers) - 1),
+                "here": here, "also": max(0, len(callers) - 1), "when": when,
                 "tools": [{"sid": x, "name": self.lk.symbols[x].name, "path": self.lk.symbols[x].path, "say": self.say(x)} for x in self.tools.get(sid, ())[:8]]}
 
     def class_card(self, cls, ms, parent, edge, depth) -> dict:
@@ -285,6 +360,7 @@ class Walk:
         auto = sum(1 for m in ms if m.name in DUNDER)
         return {"kind": "class", "sid": cls, "name": c.name, "path": c.path, "span": c.span, "depth": depth, "init": init.id if init else "",
                 "from": (self.lk.symbols[parent].qual or self.lk.symbols[parent].name) if parent else "", "say": say, "here": here, "members": rows,
+                "when": self.when.get((parent, cls), ""),
                 "auto": auto, "fields": sorted(self.lk.classes[cls].fields)[:12] if hasattr(self.lk.classes[cls], "fields") else []}
 
     def file_card(self, path, parent) -> dict:
@@ -370,7 +446,7 @@ class Walk:
         left = [{"sid": s, "name": self.lk.symbols[s].qual or self.lk.symbols[s].name, "path": self.lk.symbols[s].path} for s, _ in self.left.most_common(12) if s in self.lk.symbols]
         reached = sum(1 for s in self.seen if s in self.lk.symbols and self.lk.symbols[s].kind in ("function", "method", "component", "hook"))
         total = sum(1 for s in self.lk.symbols.values() if s.kind in ("function", "method", "component", "hook") and not is_test(s.path))
-        return {"purpose": o["summary"], "about": o["about"], "start": self.start, "starts": starts, "steps": self.steps,
+        return {"purpose": o["summary"], "about": o["about"], "start": self.start, "starts": starts, "steps": self.steps, "commands": self.cmds, "guide": self.guide(),
                 "left": left, "reached": reached, "total": total, "files": len(self.files)}
 
 

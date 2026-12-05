@@ -1,5 +1,5 @@
 {
- "version": "534412b1c5cc",
+ "version": "82aa9cf13608",
  "files": [
   "codelens/__init__.py",
   "codelens/api.py",
@@ -12,6 +12,7 @@
   "codelens/frontends/javascript.py",
   "codelens/frontends/python.py",
   "codelens/frontends/rust.py",
+  "codelens/guides.py",
   "codelens/inbrowser.py",
   "codelens/ingest.py",
   "codelens/ir.py",
@@ -44,6 +45,7 @@
   "codelens/passes/routes.py",
   "codelens/passes/serve.py",
   "codelens/passes/tour.py",
+  "codelens/passes/usage.py",
   "codelens/passes/walk.py",
   "codelens/project.py"
  ]
