@@ -12,9 +12,9 @@ the page is not allowed to send anything anywhere except to ask GitHub and jsDel
 
 | View | What it shows |
 | --- | --- |
-| Start here | What the repository is, a guided walk, and a reading list that remembers what you understood |
-| Map | Folders and files, with arrows to what they use |
-| Function | Its steps in words or code, its data, who it works with, the same thing in Python, and the ideas in it |
+| Start here | What the repository is, where each picture lives, a guided walk, and a reading list that remembers what you understood |
+| Map | Folders and files as a graph, with arrows to what they use. Click a box to go inside it |
+| Function | **In short**: what it does in order, what it needs, changes, gives back and relies on. **Steps**: a flowchart you can walk through one step at a time. **Data**: which value feeds which step. **Links**: a graph of who calls it and what it calls. **In Python**: the same steps in Python. **Ideas in it**: the programming ideas it uses |
 | Variable | Where a value goes and where it comes from, across functions and files |
 | Screens | React, Next, Expo and HTML pages you can click. Each click shows the code behind it |
 | Networks | PyTorch and Keras models, layer by layer, with shapes and parameter counts |

@@ -50,7 +50,7 @@ export class FunctionView {
     const s = this.s;
     if (s.kind === "class" || s.members?.length && !s.params) return [["parts", "Parts"], ["calls", "Links"], ["python", "In Python"], s.concepts.length && ["ideas", "Ideas in it"]].filter(Boolean);
     if (["interface", "type", "enum", "struct"].includes(s.kind)) return [["parts", "Parts"], ["calls", "Links"]];
-    return [["steps", "Steps"], ["data", "Data"], ["calls", "Links"], ["python", "In Python"], s.concepts.length && ["ideas", `Ideas in it`]].filter(Boolean);
+    return [["gist", "In short", "What it does, what it needs, what it changes and what it gives back"], ["steps", "Steps", "A flowchart of every step, which you can walk through"], ["data", "Data", "Which step's values feed which other step"], ["calls", "Links", "Who calls it and what it calls, drawn as a graph"], ["python", "In Python", "The same steps written the way Python would"], s.concepts.length && ["ideas", "Ideas in it", "The programming ideas it uses, each explained"]].filter(Boolean);
   }
 
   head() {
@@ -73,6 +73,36 @@ export class FunctionView {
     this.walking = null; this.py = null;
     fill(this.side);
     this[t]();
+  }
+
+  // --------------------------------------------------------------------------- in short
+
+  /** The function in a few lines: its main moves in order, then the facts around it. Every line shows its code when pointed at. */
+  gist() {
+    const s = this.s, cx = this.cx, path = s.path;
+    into(this.main, async mine => {
+      const g = await cx.p.get("gist", { sid: this.sid });
+      if (!mine()) return;
+      if (!g.moves) return notice("Nothing to sum up here", "This one only describes something. The code on the right is all there is.");
+      const line = (x, n) => points(h("button.mv", { type: "button", onclick: () => x.span && cx.show(path, x.span) }, n != null && h("span.n", String(n)), h("span", prose(x.text))), path, x.span);
+      const moves = h("ol.moves", g.moves.map((m, i) => h("li", line(m, i + 1), m.sub && h("ul.sub", m.sub.map(x => h("li", line(x)))))));
+      const row = (name, why, act, sp, p = path) => h("li", points(h("button.row", { type: "button", onclick: act }, icon("next", 11), h("b", name), h("span.where"), why && h("span.why", prose(why))), p, sp));
+      const fact = (title, list, draw, empty) => h("div", h("h3", title, " ", h("span", list.length || "")), list.length ? h("ul.rows", list.map(draw)) : empty && h("p.soft.small", empty));
+      const plain = x => row("", x.text, () => x.span && cx.show(path, x.span), x.span);
+      const callers = s.callers.filter(c => c.kind !== "module" || c.how === "call");
+      fill(this.main, h("div.scroll.gist",
+        h("section", h("h3", "What it does, in order"), moves,
+          h("p.soft.small", "Click a step to see its code on the right. The ", h("b", "Steps"), " tab draws all of them as a flowchart you can walk through.")),
+        h("div.lists",
+          fact("It needs", g.needs, p => h("li", h("span.row", icon("next", 11), h("b", p.name), h("span.where", p.type || ""))), "Nothing: it is called without inputs."),
+          g.reads.length > 0 && fact("It looks at", g.reads, r => h("li", h("span.row", icon("eye", 11), h("b", "this." + r), h("span.where")))),
+          fact("It changes", g.changes, plain, "Nothing outside itself. It only works things out."),
+          fact("It gives back", g.gives, plain, s.kind === "component" ? "" : "Nothing. It is used for what it does, not for an answer."),
+          g.fails.length > 0 && fact("It can stop with an error", g.fails, plain),
+          g.outside.length > 0 && fact("Outside the program, it", g.outside, o => h("li", h("span.row", icon("outside", 11), h("b", o.text), h("span.where", clip(o.with.join(", "), 40))))),
+          fact("It relies on", g.uses, u => row(u.name, u.say || (u.makes ? "" : "One of this repository's functions."), () => this.into(u.sid), u.span, u.path), "None of this repository's other functions: only the language and its libraries."),
+          fact("It is used by", callers.slice(0, 12), c => row(c.name, c.path === path ? `line ${c.use.span[0]}` : `${base(c.path)}, line ${c.use.span[0]}`, () => cx.show(c.use.path, c.use.span), c.use.span, c.use.path), "Nothing in this repository calls it directly. A framework, a person or a test may start it."))));
+    }, "Summing it up…");
   }
 
   // --------------------------------------------------------------------------- steps

@@ -190,7 +190,7 @@ class Explainer:
         if e.name in ("length", "size") and self.d.file.lang != "python":
             return f"the number of items in {self.phrase(e.obj, d + 1)}"
         if chain:
-            return code(chain) if chain.count(".") > 1 or chain[0].isupper() else f"the {code(e.name)} of {code(chain.rsplit('.', 1)[0])}"
+            return code(chain) if chain.count(".") > 1 or chain[0].isupper() or e.name[:1].isupper() else f"the {code(e.name)} of {code(chain.rsplit('.', 1)[0])}"
         return f"the {code(e.name)} of {self.phrase(e.obj, d + 1)}"
 
     def colons(self, e) -> bool:
@@ -230,6 +230,9 @@ class Explainer:
         if any(i >= len(args) for i in need):
             return None
         got = [self.phrase(a, d + 1) for a in args]
+        if " is a {1}" in template and len(args) > 1 and isinstance(args[1], ir.TupleLit) and args[1].items:
+            ts = [self.phrase(x, d + 1) for x in args[1].items]
+            got[1] = ", ".join(ts[:-1]) + " or " + ts[-1] if len(ts) > 1 else ts[0]
         t = template.replace("{o}", o).replace("{*}", join_and(got) or "nothing")
         for i in need:
             t = t.replace("{%d}" % i, got[i])
@@ -838,6 +841,11 @@ class Explainer:
             lead = f"{third(verb).capitalize()} {what}".strip() + " for a web request" if verb in VERBS and what and not sym.anonymous else "Answers a web request"
             return lead + (f": sends {re.sub(r' .status 200, all is well.$', '', fine[-1][0])}" if fine else "") + \
                 (f"{',' if fine else ':'} {'or ' if fine else 'sends '}an error ({' or '.join(map(str, bad))}) when something is wrong" if bad else "") + "."
+        if sym.kind != "hook":
+            from .gist import Gist                       # here, not at the top: gist builds on this module
+            said = Gist(self.p, self.d, sym, fn, self).sentence()
+            if said:
+                return said
         lead = f"{third(verb).capitalize()} {what}".strip() if verb in VERBS else "Takes"
         if sym.kind == "hook":
             lead = f"A React hook that provides {words(re.sub('^use', '', sym.name))}"

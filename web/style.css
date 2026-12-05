@@ -297,3 +297,18 @@ dialog.seek { border: 1px solid var(--edge); background: var(--paper); color: va
   .find span, .find kbd, .repo span { display: none; } .top .brand span { display: none; } .view > .bar { flex: none; } .glass + .hgrip + .drawer { height: min(var(--drawer, 230px), 34%); } .find { min-width: 0; } .home > div { padding-top: 6vh; } .sheet-text { padding: 18px 16px 40px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* In short: the moves of a function as a numbered list, then its facts */
+.gist section { padding: 18px 18px 0; max-width: 92ch; } .gist section > h3 { font-size: 14px; margin-bottom: 8px; } .gist section > p { margin-top: 8px; }
+.moves { list-style: none; margin: 0; padding: 0; } .moves > li { border-left: 2px solid var(--line); } .moves > li:hover { border-left-color: var(--mark); }
+.mv { display: flex; gap: 10px; width: 100%; text-align: left; padding: 6px 10px; line-height: 1.5; font-size: 13.5px; } .mv:hover, .mv:focus-visible { background: var(--paper); }
+.mv .n { flex: none; min-width: 20px; height: 20px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); font: 600 11px/18px var(--mono); text-align: center; color: var(--soft); }
+.mv code { overflow-wrap: anywhere; }
+.moves .sub { list-style: none; margin: 0 0 6px 40px; padding: 0; border-left: 1px dashed var(--line); } .moves .sub .mv { font-size: 12.5px; padding: 3px 10px; }
+.gist .rows .row .why { white-space: normal; }
+
+/* Start here: the ways to look at a repository, as cards that open each view */
+.ways { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.way { display: flex; flex-direction: column; gap: 6px; width: 100%; height: 100%; text-align: left; padding: 11px 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
+.way:hover, .way:focus-visible { border-color: var(--ink); } .way-top { display: flex; gap: 7px; align-items: center; } .way-top b { font-size: 14px; }
+.way-text { color: var(--soft); font-size: 12.5px; line-height: 1.5; flex: 1; } .way-text code { color: var(--ink); font-weight: 600; } .way-go { font-size: 12.5px; font-weight: 600; display: inline-flex; gap: 3px; align-items: center; }

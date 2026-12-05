@@ -17,6 +17,7 @@ from .lenses.python_view import to_python
 from .lenses.tokens import file_view, tokens
 from .passes import graph
 from .passes.control import Chart
+from .passes.gist import gist
 from .passes.explain import Explainer
 from .passes.flow import Tracer
 from .passes.tour import overview, reading_list, tour
@@ -239,6 +240,7 @@ READ = {
     "calls": lambda p, q: graph.neighbours(p, symbol(p, q.get("sid", "")).id, number(q, "up", 2, 0, 4), number(q, "down", 2, 0, 4)),
     "flow": lambda p, q: p.flow(symbol(p, q.get("sid", "")).id).to_json(),
     "chart": lambda p, q: Chart(p, symbol(p, q.get("sid", "")).id).to_json(),
+    "gist": lambda p, q: gist(p, symbol(p, q.get("sid", "")).id),
     "python": get_python,
     "trace": get_trace,
     "map": get_map,

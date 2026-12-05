@@ -40,6 +40,7 @@ export class StartView {
       h("h1", o.name), h("p.lead", prose(o.summary)), o.about && o.about !== o.summary && h("p.about", prose(o.about)),
       h("div.facts", h("span", h("b", c.parsed.toLocaleString()), ` of ${plural(c.files, "file")} read as code`), h("span", h("b", c.lines.toLocaleString()), " lines"), h("span", h("b", c.functions.toLocaleString()), " functions"), c.classes > 0 && h("span", h("b", c.classes.toLocaleString()), " classes"), h("span", h("b", c.links.toLocaleString()), " links between them", c.guesses > 0 && `, ${c.guesses.toLocaleString()} of them guesses`)),
       bar,
+      this.ways(),
       h("section", h("h2", "A walk through it"), h("p", "The stops are in the order that makes the rest easiest to follow. Each one opens the picture that suits it, with its code on the right."),
         this.walk = h("ol.walk", tour.map((t, i) => h("li", h("button.stop", { type: "button", onclick: () => visit(cx, i) }, h("span.no", i + 1), h("b", t.title), h("span.step", t.step), h("span.why", prose(t.why))))))),
       o.entries.length > 0 && h("section", h("h2", "Where it starts"), h("p", "Programs run from somewhere. These files are run directly, by a person, a server or a browser."),
@@ -48,6 +49,22 @@ export class StartView {
       o.packages.length > 0 && h("section", h("h2", "What it is built with"), h("p", "Packages it brings in from outside, most used first."), h("ul.packs", o.packages.slice(0, 18).map(p => h("li", h("b", p.name), h("span", [p.about && p.about[0].toUpperCase() + p.about.slice(1) + ". ", `In ${plural(p.files, "file")}.`]))))),
       skipped.length > 0 && h("section", h("h2", "Left out"), h("p", `${plural(skipped.length, "file")} not analysed: `, [...new Set(skipped.map(s => s[1]))].join(", "), ". The file list still opens them.")));
     this.reading();
+  }
+
+  /** Where each kind of picture lives, so nobody has to find the tabs by chance. Each card opens its view. */
+  ways() {
+    const cx = this.cx, { overview: o, tour } = cx.info, has = o.has || {};
+    const fn = tour.find(t => t.view === "function" && t.sid && t.step !== "Browser to server") || tour.find(t => t.view === "function" && t.sid);
+    const card = (ic, title, text, act, label) => h("li", h("button.way", { type: "button", onclick: act }, h("span.way-top", icon(ic, 14), h("b", title)), h("span.way-text", prose(text)), h("span.way-go", label, " ", icon("next", 10))));
+    return h("section", h("h2", "Ways to look at it"), h("p", "The same code, drawn in different ways. Every picture is linked to the code: click a box, a step or a line and the code on the right shows the exact place."),
+      h("ul.ways",
+        card("folder", "Map", "The folders and files as boxes, with arrows from each to what it uses. Click a box to step inside it; inside a file, the boxes are its functions.", () => cx.go({ v: "map", at: null }), "Open the map"),
+        fn && card("function", "One function", "Five ways to read one function. `In short`: what it does, in order, and what it needs and changes. `Steps`: a flowchart you can walk through one step at a time. `Data`: which value feeds which step. `Links`: a graph of who calls it and what it calls. `In Python`: the same steps written in Python.", () => cx.fn(fn.sid, fn.path, fn.span), `Try it on ${fn.title}`),
+        card("search", "Follow a name", "Pick a variable and see every place it is set and read, across files.", () => cx.go({ v: "variable" }), "Follow a variable"),
+        has.screens && card("screen", "Screens", "The pages this code draws, shown from the code itself, which is never run. Click a part of the page to see the code that makes it.", () => cx.go({ v: "screens" }), "See the screens"),
+        has.models && card("model", "Networks", "Machine-learning models drawn layer by layer, with the shape of the data between layers.", () => cx.go({ v: "models" }), "See the networks"),
+        has.routes && card("route", "Addresses", "Every web address the server answers, and the function that answers it.", () => cx.go({ v: "routes" }), "See the addresses"),
+        card("search", "Find anything", "Press Ctrl K (or Search at the top) to jump to any function, file or piece of text.", () => cx.search(), "Search")));
   }
 
   reading() {
