@@ -428,11 +428,12 @@ def text_of(d, node) -> str:
 def path_to(root, span):
     """The chain of nodes from `root` (a list of statements) down to the node at `span`."""
     want = (span[0], span[1])
+    end = (span[2], span[3]) if len(span) > 3 else None      # a method call is linked at its name: `go` in `this.go(x)` ends where `this.go` ends
     stack = [(n, [n]) for n in reversed(root)] if isinstance(root, list) else [(root, [root])]
     while stack:
         n, chain = stack.pop()
         sp = getattr(n, "span", None)
-        if sp and (sp[0], sp[1]) == want and isinstance(n, (ir.Call, ir.Name, ir.Attr)):
+        if sp and isinstance(n, (ir.Call, ir.Name, ir.Attr)) and ((sp[0], sp[1]) == want or isinstance(n, ir.Attr) and end is not None and len(sp) > 3 and (sp[2], sp[3]) == end):
             return chain
         if sp and sp[0] and not (sp[0] <= want[0] <= max(sp[2], sp[0])):
             continue

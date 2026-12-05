@@ -13,13 +13,19 @@ import { TraceView } from "./blocks/trace.js";
 import { ScreensView } from "./blocks/screens.js";
 import { RoutesView } from "./blocks/routes.js";
 import { ModelsView } from "./blocks/models.js";
+import { LayersView } from "./blocks/layers.js";
+import { JourneyView } from "./blocks/journey.js";
+import { PracticeView } from "./blocks/practice.js";
 
 const VIEWS = {
   start: ["Start here", StartView],
   order: ["In order", OrderView],
+  layers: ["Layers", LayersView],
   map: ["Map", MapView],
+  journey: ["Actions", JourneyView],
   function: ["Function", FunctionView],
   variable: ["Variable", TraceView],
+  practice: ["Practice", PracticeView],
   screens: ["Screens", ScreensView, i => i.overview.has.screens],
   models: ["Networks", ModelsView, i => i.overview.has.models],
   routes: ["Addresses", RoutesView, i => i.overview.has.routes],
@@ -124,7 +130,7 @@ class Desk {
     Promise.resolve(this.views[key].show(now)).catch(e => { console.error(e); });
     const f = now.f || this.firstFile();
     if (f && (f !== this.shownFile || now.l !== this.shownSpan)) { this.shownFile = f; this.shownSpan = now.l; this.reader.open(f, textSpan(now.l)); this.tree.select(f); }
-    document.title = `${{ function: now.s?.split("::").pop() || "Function", map: now.at?.split("/").pop() || "Map", order: "Learn it in order" }[key] || VIEWS[key][0]} · ${this.info.overview.name}`;
+    document.title = `${{ function: now.s?.split("::").pop() || "Function", map: now.at?.split("/").pop() || "Map", order: "Learn it in order", journey: "Follow one action", practice: "Practice" }[key] || VIEWS[key][0]} · ${this.info.overview.name}`;
   }
 
   firstFile() { const o = this.info.overview; return o.readme || o.entries[0]?.path || this.info.reading[0]?.path || this.info.files[0]?.[0]; }

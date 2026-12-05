@@ -59,12 +59,15 @@ export class StartView {
     return h("section", h("h2", "Ways to look at it"), h("p", "The same code, drawn in different ways. Every picture is linked to the code: click a box, a step or a line and the code on the right shows the exact place."),
       h("ul.ways",
         card("next", "Learn it in order", "Begin where the program begins and follow it: each function is met at the moment something needs it, with the line that needs it, and each new file says why its functions sit together. The best first read.", () => cx.go({ v: "order", from: null }), "Follow the program"),
+        card("flow", "Layers", "How it is built: the parts stacked so each uses only the parts below it, the base at the bottom and the ways in on top. Begin at the base to learn it, at the top to see what it does.", () => cx.go({ v: "layers" }), "See the layers"),
+        card("play", "Follow one action", "Pick something the program does, a page opening, a web address, a command, and see every function it passes through, in order, across files and languages.", () => cx.go({ v: "journey" }), "Follow an action"),
         card("folder", "Map", "The folders and files as boxes, with arrows from each to what it uses. Click a box to step inside it; inside a file, the boxes are its functions.", () => cx.go({ v: "map", at: null }), "Open the map"),
         fn && card("function", "One function", "Five ways to read one function. `In short`: what it does, in order, and what it needs and changes. `Steps`: a flowchart you can walk through one step at a time. `Data`: which value feeds which step. `Links`: a graph of who calls it and what it calls. `In Python`: the same steps written in Python.", () => cx.fn(fn.sid, fn.path, fn.span), `Try it on ${fn.title}`),
         card("search", "Follow a name", "Pick a variable and see every place it is set and read, across files.", () => cx.go({ v: "variable" }), "Follow a variable"),
         has.screens && card("screen", "Screens", "The pages this code draws, shown from the code itself, which is never run. Click a part of the page to see the code that makes it.", () => cx.go({ v: "screens" }), "See the screens"),
         has.models && card("model", "Networks", "Machine-learning models drawn layer by layer, with the shape of the data between layers.", () => cx.go({ v: "models" }), "See the networks"),
         has.routes && card("route", "Addresses", "Every web address the server answers, and the function that answers it.", () => cx.go({ v: "routes" }), "See the addresses"),
+        card("check", "Practice", "Guess first, then look: ten questions at a time about who calls what, where things live and how the parts fit, each answer with the line that proves it.", () => cx.go({ v: "practice" }), "Practise"),
         card("search", "Find anything", "Press Ctrl K (or Search at the top) to jump to any function, file or piece of text.", () => cx.search(), "Search")));
   }
 

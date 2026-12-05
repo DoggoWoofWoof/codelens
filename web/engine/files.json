@@ -1,5 +1,5 @@
 {
- "version": "c495a494005c",
+ "version": "56fe92b82a81",
  "files": [
   "codelens/__init__.py",
   "codelens/api.py",
@@ -38,12 +38,15 @@
   "codelens/passes/gist.py",
   "codelens/passes/graph.py",
   "codelens/passes/ideas.py",
+  "codelens/passes/journey.py",
+  "codelens/passes/layers.py",
   "codelens/passes/learn.py",
   "codelens/passes/link.py",
   "codelens/passes/names.py",
   "codelens/passes/notes.py",
   "codelens/passes/patterns.py",
   "codelens/passes/phrases.py",
+  "codelens/passes/practice.py",
   "codelens/passes/routes.py",
   "codelens/passes/serve.py",
   "codelens/passes/tour.py",

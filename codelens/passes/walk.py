@@ -124,7 +124,7 @@ class Walk:
                 folder = d["path"].rsplit("/", 2)[-2].lower()
                 keys += [folder] if folder not in PLAIN else []
             for k in keys:
-                m = re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", text) if len(k) > 2 else None
+                m = re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", text) if len(k) > 2 and k in text else None     # the plain test first: a repository can have a thousand notebooks
                 if m:
                     return m.start()
             return None
