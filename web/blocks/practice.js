@@ -50,12 +50,12 @@ export class PracticeView {
     return h("div.p-card" + (answered ? (ok ? ".ok" : ".no") : ""), { tabindex: "-1" },
       h("div.p-kind", KIND[q.kind] || q.kind, q.again && h("span.badge", icon("again", 10), "again")),
       h("p.p-ask", prose(q.ask)),
-      h("ol.p-opts", q.choices.map((c, k) => h("li", h("button.p-opt" + (answered && k === q.answer ? ".right" : answered && k === this.said ? ".wrong" : ""), { type: "button", disabled: answered, onclick: () => this.answer(k) },
+      h("ol.p-opts", q.choices.map((c, k) => h("li", h("button.p-opt" + (answered && k === q.answer ? ".p-right" : answered && k === this.said ? ".p-wrong" : ""), { type: "button", disabled: answered, onclick: () => this.answer(k) },
         h("kbd", KEYS[k]), h("span", prose(c.text)), c.note && h("span.p-note", c.note))))),
       !answered ? h("div.p-act", button("I don't know: show me", () => this.answer(-1), { cls: "quiet" }))
         : h("div.p-why", h("b", ok ? "Right. " : this.said === -1 ? "Here it is. " : "Not that one. "), h("span", prose(q.why)),
           h("div.p-act", q.show && q.show.path && button("Show the line", () => cx.show(q.show.path, q.show.span || null), { cls: "btn", icon: "eye" }),
-            q.sid && button("Open the function", () => cx.fn(q.sid, q.sid.split("::")[0], null), { cls: "btn", icon: "function" }),
+            q.sid && !q.sid.endsWith("::") && button("Open the function", () => cx.fn(q.sid, q.sid.split("::")[0], null), { cls: "btn", icon: "function" }),     // a whole file is already one click away
             q.kind === "layer" && button("See the layers", () => cx.go({ v: "layers" }), { cls: "btn", icon: "flow" }),
             h("span.gap"), button(this.i + 1 < this.R.questions.length ? "Next question" : "See how it went", () => { this.i++; this.said = null; this.draw(); }, { cls: "main", icon: "next" }))));
   }

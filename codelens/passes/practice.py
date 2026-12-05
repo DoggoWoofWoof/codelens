@@ -17,8 +17,9 @@ from .. import ingest
 from .context import CALLS
 from .explain import first_sentence
 from .graph import roles_of
+from .journey import shown, wrappers
 from .layers import layers
-from .tour import is_test
+from .tour import entry_points, is_test
 
 ROUND = 10
 KINDS = ("calls", "caller", "where", "doc", "layer", "method", "route", "door")
@@ -26,6 +27,7 @@ NAME = re.compile(r"^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*){0,2}$")
 FN = ("function", "method", "component", "hook")
 CALLED = re.compile(r"([A-Za-z_$][\w$]*)\s*\(")
 SKIP = {"__init__", "constructor", "main", "__main__", "default", "render", "setUp", "tearDown"}
+MAIN = re.compile(r"__name__\s*==\s*['\"]__main__['\"]|\bfunc\s+main\s*\(|\bfn\s+main\s*\(|\bint\s+main\s*\(|\bstatic\s+void\s+main\s*\(")   # a file that also runs on its own
 
 
 class Practice:
@@ -46,8 +48,9 @@ class Practice:
             n = named(s)
             if n is not None:
                 self.named[sid] = n.id
-        nested = lambda s: bool(s.parent) and s.parent in syms and syms[s.parent].kind in FN        # a helper inside a function: too small to ask about
-        ok = lambda s: (s.kind in FN or s.kind == "class") and not s.anonymous and not nested(s) and code(s.path) and NAME.match(s.qual or s.name) and s.name not in SKIP and len(s.name) > 2 and not s.name.startswith("__")
+        wraps = set(wrappers(p).values())                   # a file wrapped whole in `(() => { ... })()`: its functions are the file's own
+        nested = lambda s: bool(s.parent) and s.parent in syms and syms[s.parent].kind in FN and s.parent not in wraps     # a helper inside a function: too small to ask about
+        ok = lambda s: (s.kind in FN or s.kind == "class") and not s.anonymous and not nested(s) and code(s.path) and NAME.match(shown(self.lk, s)) and s.name not in SKIP and len(s.name) > 2 and not s.name.startswith("__")
         self.fns = [s for s in syms.values() if ok(s)]
         self.ok = {s.id for s in self.fns}
         self.callers, self.callees, self.at = defaultdict(set), defaultdict(set), {}
@@ -61,7 +64,7 @@ class Practice:
                     self.callees[a].add(b)
                     self.callers[b].add(a)
                     self.at.setdefault((a, b), (syms[src].path, e.span))
-        self._src, self._called = {}, {}
+        self._src, self._called, self._runs = {}, {}, {}
         self.by_name = defaultdict(list)
         for s in syms.values():
             self.by_name[s.name].append(s)
@@ -69,7 +72,7 @@ class Practice:
     # ------------------------------------------------------------------ helpers
 
     def q(self, s) -> str:
-        return s.qual or s.name
+        return shown(self.lk, s)
 
     def text(self, s) -> str:
         lines = self._src.get(s.path)
@@ -217,14 +220,15 @@ class Practice:
     def ask_route(self, i, rnd):
         r = self.p.web.routes[int(i)]
         h = self.sym(r.handler)
-        others = [self.sym(x.handler) for x in self.p.web.routes if x.handler != r.handler and x.handler in self.lk.symbols]
+        same = {x.handler for x in self.p.web.routes if (x.method, x.path) == (r.method, r.path)}      # copies of one server answer the same request
+        others = [self.sym(x.handler) for x in self.p.web.routes if x.handler not in same and x.handler in self.lk.symbols]
         seen, wrong = {h.qual or h.name}, []
         for s in rnd.sample(others, len(others)):
             if self.q(s) not in seen:
                 seen.add(self.q(s))
                 wrong.append(s)
         if len(wrong) < 3:
-            wrong += self.near(rnd, h, {h.id} | {s.id for s in wrong}, 3 - len(wrong))
+            wrong += self.near(rnd, h, {h.id} | same | {s.id for s in wrong}, 3 - len(wrong))
         return self.make(rnd, "route", f"A request for `{r.method} {r.path}` arrives. Which function answers it?", self.choice(h), [self.choice(s) for s in wrong[:3]],
                          f"Line {r.span[0]} of `{r.file}` sets `{self.q(h)}` to answer `{r.method} {r.path}`.", {"path": r.file, "span": r.span}, h.id, i)
 
@@ -233,7 +237,7 @@ class Practice:
         parts = {x["id"]: x for x in L["parts"]}
         uses = {e["to"]: e for e in L["edges"] if e["from"] == u}
         v = rnd.choice(sorted(uses))
-        wrong = [x for x in sorted(parts) if x != u and x not in uses]
+        wrong = [x for x in sorted(parts) if x != u and x not in uses and not self.reaches(L, u, x)]
         rnd.shuffle(wrong)
         name = lambda x: parts[x]["name"]
         part = lambda x: {"text": f"`{name(x)}`", "path": parts[x]["path"] or (x if x in self.p.facts else "")}
@@ -242,17 +246,44 @@ class Practice:
                          f"`{name(u)}` uses {names or 'code'} from `{name(v)}`" + (f", and {len(uses) - 1} other part{'s' if len(uses) > 2 else ''} too." if len(uses) > 1 else ", and no other part."),
                          None, None, u)
 
+    def reaches(self, L, u, x) -> bool:
+        """Does part `u` bring in part `x` (an import) or name it in a call, linked or not?"""
+        if L["by"] == "symbol":
+            return u in self.lk.symbols and x in self.lk.symbols and self.sym(x).name in self.called(self.sym(u))
+        inside = lambda f, part: f == part or f.startswith(part + "/")
+        mine = [f for f in self.p.facts if inside(f, u)]
+        return any(inside(q, x) for f in mine for q in self.lk.file_imports.get(f, ()))
+
     def ask_door(self, path, rnd):
         from .journey import doors
         ds = doors(self.p)
         d = next(x for x in ds if x["path"] == path)
-        gone = {x["path"] for x in ds}
+        gone = {x["path"] for x in ds} | {e["path"] for e in self.p.once("entries", lambda: entry_points(self.p))}
+        for g in self.p.web.pages:                          # a page the framework draws for an address is an action of its own
+            gone.add(g.file)
+            if g.component in self.lk.symbols:
+                gone.add(self.lk.symbols[g.component].path)
         used = {q for i in self.lk.file_imports.values() for q in i}
-        pool = [f for f in self.files if f not in gone and f in used]     # files something else brings in: never a way in by themselves
+        pool = [f for f in self.files if f not in gone and f in used and not f.endswith((".html", ".htm")) and not self.runs(f)]     # brought in by others, never started alone
         wrong = rnd.sample(pool, 3) if len(pool) >= 3 else []
         file = lambda f: {"text": f"`{f}`", "path": f}
-        return self.make(rnd, "door", "Which of these files is a way into the program: a place where it starts?", file(path), [file(f) for f in wrong],
-                         f"`{path}` {d['why']}. The other three are brought in by other files, so they run only when something else uses them.", {"path": path, "span": None}, d["sid"], path)
+        if d.get("kind") == "library":                     # a library does not start: a program that uses it comes in at its front
+            ask, rest = ("Which of these files is the front of the library: the one a program that uses it brings in?",
+                         "The other three are brought in by the library's own files: a program reaches them through the front.")
+        else:
+            ask, rest = ("Which of these files is a way into the program: a place where it starts?",
+                         "The other three are brought in by other files, so they run only when something else uses them.")
+        return self.make(rnd, "door", ask, file(path), [file(f) for f in wrong], f"`{path}` {d['why']}. {rest}", {"path": path, "span": None}, d["sid"], path)
+
+    def runs(self, f) -> bool:
+        got = self._runs.get(f)
+        if got is None:
+            try:
+                got = MAIN.search(ingest.read_source(self.p.root, f)) is not None
+            except (OSError, ValueError):
+                got = True                                  # unread: not offered as a file that never starts
+            self._runs[f] = got
+        return got
 
     # -------------------------------------------------------------------- a round
 
@@ -281,10 +312,11 @@ class Practice:
             rnd.shuffle(pools[k])
         have = {k: len(v) for k, v in pools.items()}
         kinds = [k for k in KINDS if pools[k]]
+        rnd.shuffle(kinds)                                  # a different mix each round: a fixed order never reaches the last kinds
         tries = 0
         while len(out) < n and kinds and tries < n * 12:
-            tries += 1
             k = kinds[tries % len(kinds)]
+            tries += 1
             if not pools[k]:
                 kinds.remove(k)
                 continue

@@ -163,6 +163,10 @@ def first_sentence(doc: str, limit=140) -> str:
     d = re.sub(r"(?m)^\s*@(?:description|desc|summary|brief|fileoverview|file)\b[ :]*", "", doc or "")
     d = re.split(r"(?m)^\s*@[a-zA-Z]+\b", d)[0]
     d = re.sub(r"</?(?:p|b|i|em|strong|code|pre|ul|ol|li|br|a)\b[^>]*>", " ", re.sub(r"\{@\w+\s+([^}]*)\}", r"\1", d))
+    d = re.sub(r"(?::[\w.-]+)+:`([^`<]*?)\s*<[^>`]+>`", r"\1", d)                 # Sphinx :class:`base class <pkg.Base>`: its words
+    d = re.sub(r"(?::[\w.-]+)+:`!?~([^`]+)`", lambda m: "`" + m[1].rsplit(".", 1)[-1] + "`", d)    # :meth:`~pkg.Table.get`: `get`
+    d = re.sub(r"(?::[\w.-]+)+:`!?([^`]+)`", r"`\1`", d)                         # :func:`json.dumps`
+    d = re.sub(r"``([^`]+)``", r"`\1`", d)                                          # reST ``code``
     d = " ".join(re.sub(r"[-=_*~#─-╿]{3,}", " ", d).split())
     d = re.sub(r"^%%\s*(\[(markdown|cell|code)[^\]]*\])?\s*", "", d)          # notebook cell markers
     d = re.sub(r"^(GET|POST|PUT|PATCH|DELETE)\s+/\S*[\s:—–-]+(?=\S)", "", d)

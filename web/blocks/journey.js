@@ -22,7 +22,7 @@ export class JourneyView {
       this.J = await this.cx.p.get("journey", act ? { from: act } : {});
       this.layers = await this.cx.p.get("layers").catch(() => null);
       this.shape();
-      this.some = this.visible().length < (this.J.journey?.steps.length || 0);     // a button to open every step only when some are closed at first
+      this.some = !!this.J.journey && this.visible().length < this.J.journey.steps.length;     // a button to open every step only when some are closed at first
       this.guess = null;
       this.draw();
     }, "Following it through the code…");
@@ -55,7 +55,7 @@ export class JourneyView {
       h("p.lead", "Pick one thing the program does and see every function it passes through, in the order the code does it, across files and languages."),
       h("p.about", "Each step is indented under the step that sets it to work. A step set to run later, by a click, a timer or a message, is not part of this action: it is an action of its own, and you can follow it from there."),
       [["Ways in:", "The way in:", acts.filter(a => a.kind !== "use")], ["What it hands out:", "What it hands out:", acts.filter(a => a.kind === "use")]].map(([many, one, list]) => list.length > 0 && h("div.j-acts", h("span.soft", list.length > 1 ? many : one),
-        list.map(a => h("button.chip", { type: "button", "aria-pressed": String(!!j && a.sid === j.sid), title: `${a.path}: ${a.why.replace(/`/g, "")}`, onclick: () => cx.go({ v: "journey", act: a.sid }) }, h("code", this.label(a, acts)))))),
+        list.map(a => h("button.chip", { type: "button", "aria-pressed": String(!!j && a.sid === j.sid), title: `${a.path}: ${(a.why || "").replace(/`/g, "")}`, onclick: () => cx.go({ v: "journey", act: a.sid }) }, h("code", this.label(a, acts)))))),
       j && !acts.some(a => a.sid === j.sid) && h("div.j-acts", h("span.soft", "From:"), h("button.chip", { type: "button", "aria-pressed": "true", title: j.path }, h("code", j.name))),
       !j ? h("p", "No place where the program begins was found, so there is no action to follow. The Map and the Function view still show every part.")
         : [h("section.j-head", h("h2", "What happens: ", h("code", j.name)),
@@ -64,7 +64,10 @@ export class JourneyView {
               const p = parts.get(id);
               return [i ? icon("next", 10) : null, h("button.chip", { type: "button", title: "Show this part in Layers", onclick: () => cx.go({ v: "layers", lp: id }) }, p && tile(p.role, p.kind === "folder" ? "folder" : null), h("code", p?.name || id))];
             })),
-            h("p.soft.small", `${plural(j.steps.length, "step")} in ${j.langs.map(l => l).join(" and ") || "this code"}` + (j.later ? `; ${plural(j.later, "step")} set to run later, each its own action.` : ".")),
+            h("p.soft.small", `${plural(j.steps.length, "step")} in ${j.langs.join(" and ") || "this code"}` + (j.later ? `; ${plural(j.later, "step")} set to run later, each its own action.` : ".")),
+            j.steps.length === 1 && j.sid.endsWith("::") && h("p.j-why", acts.some(a => a.kind === "use")
+              ? "This file only brings in the rest of the library, so nothing more runs from here. A program that uses the library starts at one of the things it hands out: pick one above."
+              : "Its own lines only bring other code in or set things up, so nothing more runs from here. Pick another way in above, or open the file to read it."),
             h("div.j-tools", button(this.guess ? "Stop guessing" : "Guess as you go", () => this.toggleGuess(), { cls: this.guess ? "main" : "btn", icon: "eye", on: !!this.guess, title: "Hide each step until you have guessed what runs" }),
               !this.guess && this.some && button(this.opened.size >= this.end.filter((e, i) => e > i + 1).length ? "Fewer steps" : "Show every step", () => this.all(), { cls: "btn", icon: "tree" }))),
           this.guess ? this.guessing() : h("ol.j-trail", this.visible().map(i => this.row(i, parts))),

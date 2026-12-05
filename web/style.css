@@ -462,7 +462,7 @@ ol.p-opts { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
 .p-opt:hover:not(:disabled) { border-color: var(--ink); } .p-opt:disabled { cursor: default; opacity: .75; }
 .p-opt kbd { font: 600 11px var(--mono); color: var(--soft); border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; flex: none; }
 .p-opt > span:nth-of-type(1) { min-width: 0; overflow-wrap: anywhere; } .p-note { margin-left: auto; color: var(--faint); font-size: 11.5px; flex: none; }
-.p-opt.right { opacity: 1; border-color: var(--good); background: var(--good-bg); } .p-opt.wrong { opacity: 1; border-color: var(--bad); background: var(--bad-bg); }
+.p-opt.p-right { opacity: 1; border-color: var(--good); background: var(--good-bg); } .p-opt.p-wrong { opacity: 1; border-color: var(--bad); background: var(--bad-bg); }
 .p-why { margin-top: 12px; } .p-why > span { color: var(--soft); }
 .p-act { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .p-end { margin-top: 14px; } .p-end h2 { font-size: 20px; } .p-end > p { color: var(--soft); }

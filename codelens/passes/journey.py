@@ -14,6 +14,7 @@ import random
 import re
 import zlib
 
+from .. import ingest
 from .context import CALLS
 from .explain import first_sentence
 from .layers import layers
@@ -22,12 +23,58 @@ from .walk import Walk
 
 STEPS = 70          # steps in one journey: one action, short enough to keep in mind
 DEPTH = 10
+CALLED = re.compile(r"([A-Za-z_$][\w$]*)\s*\(")
 PLAIN_NAME = re.compile(r"^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*){0,2}$")     # a name a reader could guess, not `grip.g.addEventListener('pointerdown').move`
 LANG = {"python": "Python", "javascript": "JavaScript", "typescript": "TypeScript", "java": "Java", "c": "C", "go": "Go", "rust": "Rust", "html": "HTML"}
 
 
 def doors(p) -> list:
     return p.once("doors", lambda: Walk(p).doors)
+
+
+RUNS_AT_ONCE = re.compile(r"^\}?\s*\)?\s*\(")
+
+
+def wrappers(p) -> dict:
+    """file -> the one nameless function its whole code is written in, `(() => { ... })()`, run the moment the file loads.
+    The same rule as the Map: a file with no named code at its top and exactly one such function."""
+    def make():
+        lk, tops, named = p.linker, {}, set()
+        for s in lk.symbols.values():
+            if s.kind == "module" or s.parent or s.cls:
+                continue
+            if s.anonymous and s.kind == "function":
+                tops.setdefault(s.path, []).append(s.id)
+            elif s.kind != "variable":
+                named.add(s.path)
+        out = {}
+        for f, ids in tops.items():
+            if len(ids) != 1 or f in named:
+                continue
+            s = lk.symbols[ids[0]]
+            try:
+                lines = ingest.read_source(p.root, f).split("\n")
+            except (OSError, ValueError):
+                continue
+            if not s.span or s.span[2] > len(lines):
+                continue
+            after = "\n".join([lines[s.span[2] - 1][s.span[3]:]] + lines[s.span[2]:s.span[2] + 2])
+            if RUNS_AT_ONCE.match(after):                    # `})();` runs it now; `});` after addEventListener("load", ...) does not
+                out[f] = s.id
+        return out
+    return p.once("wrappers", make)
+
+
+def shown(lk, s) -> str:
+    """`callback.byId` reads `byId`: a nameless function it is written in is not part of its name."""
+    q = s.qual or s.name
+    a = lk.symbols.get(s.parent) if s.parent else None
+    while a is not None:
+        aq = a.qual or a.name
+        if a.anonymous and q.startswith(aq + "."):
+            return q[len(aq) + 1:]
+        a = lk.symbols.get(a.parent) if a.parent else None
+    return q
 
 
 class Journey:
@@ -40,7 +87,21 @@ class Journey:
         self.parts = sorted((x["id"] for x in L["parts"]), key=len, reverse=True)
         self.rnd = random.Random(zlib.crc32(sid.encode()))
         self.fns = None
-        self._kids = {}
+        self._kids, self._text = {}, {}
+
+    def said(self, sid) -> set:
+        """Every name the code of `sid` calls in its text, linked or not: `x.backward()` on a value of a class nothing names
+        is a call too, so it is never offered as a wrong guess."""
+        s = self.lk.symbols[sid]
+        if s.kind == "module" or not s.span:
+            return set()
+        lines = self._text.get(s.path)
+        if lines is None:
+            try:
+                lines = self._text[s.path] = ingest.read_source(self.p.root, s.path).split("\n")
+            except (OSError, ValueError):
+                lines = self._text[s.path] = []
+        return set(CALLED.findall("\n".join(lines[s.span[0] - 1:s.span[2]])))
 
     def part(self, s) -> str:
         if self.by_symbol:
@@ -50,7 +111,7 @@ class Journey:
         return next((u for u in self.parts if s.path == u or s.path.startswith(u + "/")), "")
 
     def name(self, s) -> str:
-        return posixpath.basename(s.path) if s.kind == "module" else s.qual or s.name
+        return posixpath.basename(s.path) if s.kind == "module" else shown(self.lk, s)
 
     def lang(self, s) -> str:
         f = self.p.facts.get(s.path)
@@ -60,6 +121,8 @@ class Journey:
         s = self.lk.symbols[sid]
         if s.kind == "module":
             return "Its top-level lines run from top to bottom as soon as it is loaded."
+        if wrappers(self.p).get(s.path) == sid:
+            return "Its code is all inside one nameless function, `(() => { ... })()`, which runs the moment the file is loaded."
         if s.doc:
             return first_sentence(s.doc, 180)
         return first_sentence(self.w.say(sid), 180)
@@ -69,20 +132,26 @@ class Journey:
         if not parent:
             return []
         called = {e.dst for e in self.lk.out.get(parent, ()) if e.kind in CALLS or e.kind == "ref"}
+        words = self.said(parent)
         me = self.lk.symbols[sid]
         if self.fns is None:
             self.fns = {}
             for s in self.lk.symbols.values():
                 if s.kind in ("function", "method", "component") and not s.anonymous and s.name not in ("__init__", "constructor") and PLAIN_NAME.match(s.qual or s.name):
                     self.fns.setdefault(s.path, []).append(s)
-        ok = lambda s: s.id not in called and s.id not in (parent, sid) and s.name != me.name
+        ok = lambda s: s.id not in called and s.id not in (parent, sid) and s.name != me.name and s.name not in words
         pool = [s for s in self.fns.get(me.path, ()) if ok(s)]
         if len(pool) < 2:
             pool += [s for s in self.fns.get(self.lk.symbols[parent].path, ()) if ok(s) and s not in pool]
         if len(pool) < 2:
             pool += [s for s in self.rnd.sample(list(self.lk.symbols.values()), min(200, len(self.lk.symbols)))
                      if s.kind in ("function", "method", "component") and not s.anonymous and PLAIN_NAME.match(s.qual or s.name) and ok(s) and s not in pool]
-        pick = self.rnd.sample(pool, 2) if len(pool) >= 2 else pool
+        names, uniq = {self.name(me)}, []
+        for s in pool:                                      # `@overload` writes one method several times: one choice each
+            if self.name(s) not in names:
+                names.add(self.name(s))
+                uniq.append(s)
+        pick = self.rnd.sample(uniq, 2) if len(uniq) >= 2 else uniq
         return [{"sid": s.id, "name": self.name(s), "path": s.path} for s in pick]
 
     def kids(self, run):
@@ -103,6 +172,8 @@ class Journey:
             if kind == "class":
                 init = next((m for m in w.members(sid) if m.name in ("__init__", "constructor") or m.role == "constructor"), None)
                 run = init.id if init is not None else None
+            elif s.kind == "module" and not w.kids(sid) and wrappers(self.p).get(s.path):
+                run = wrappers(self.p)[s.path]                 # the file's code is one function that runs at once: go on into it
             ps = lk.symbols.get(parent) if parent else None
             here = lk.symbols[run] if run else s
             step = {"sid": sid, "run": run or "", "name": self.name(s), "kind": "class" if kind == "class" else s.kind, "path": here.path, "span": here.span,
@@ -146,6 +217,8 @@ class Journey:
             st["tools"] = [self.lk.symbols[x].name for x in self.w.tools.get(st["run"], ())[:6]] if st["run"] else []
             if st["later"]:
                 st["say"] = self.say(st["run"]) if st["run"] else ""
+            elif st["kind"] == "module" and st["run"] != st["sid"]:
+                st["say"] = self.say(st["sid"]) + " " + self.say(st["run"])
             elif not st["run"]:
                 st["say"] = f"Makes a new `{st['name']}`; it has no constructor of its own, so nothing more runs yet."
             else:
@@ -233,5 +306,5 @@ def journey(p, start: str | None) -> dict:
             have = {a["sid"] for a in acts}
             acts += [a for a in uses(p, d) if a["sid"] not in have]
     first = next((a for a in acts if a["kind"] == "use"), None) if acts and acts[0]["kind"] == "library" else None     # a front file's own lines only bring things in
-    sid = start if start in p.linker.symbols else (first or acts[0])["sid"] if acts else None
+    sid = inner(p, start) if start in p.linker.symbols else (first or acts[0])["sid"] if acts else None     # a file picked in Layers: the same action as its chip
     return {"actions": acts, "journey": p.once(f"journey:{sid}", lambda: Journey(p, sid).run()) if sid else None}
