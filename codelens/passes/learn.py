@@ -14,11 +14,14 @@ from collections import Counter
 from .context import CALLS
 from .explain import Explainer, code, first_sentence, join_and
 from .notes import clean
+from .patterns import IDEAS, Spotter, card as idea_card
 from .tour import is_test
 
 DOORS, OTHERS, PARTS = 6, 12, 6     # chapters for ways in, chapters for the rest, parts named in one chapter
+POOL = 40                           # parts of a big repository looked over for ideas the chosen chapters miss
+SPLIT, CARDS = 3, 6                 # chapters one part may be split into by the ideas in it; idea boxes one chapter may hold
 FN = ("function", "method", "component", "hook")
-DOOR_TITLE = {"page": "The page", "route": "Answering requests", "server": "Answering requests", "notebook": "Trying it out", "script": "Running it"}
+DOOR_TITLE = {"library": "Using it as a library", "page": "The page", "route": "Answering requests", "server": "Answering requests", "notebook": "Trying it out", "script": "Running it"}
 OPS = {"__add__": "`+`", "__radd__": "`+`", "__sub__": "`-`", "__rsub__": "`-`", "__mul__": "`*`", "__rmul__": "`*`", "__truediv__": "`/`",
        "__rtruediv__": "`/`", "__pow__": "`**`", "__neg__": "`-x`", "__matmul__": "`@`", "__eq__": "`==`", "__lt__": "`<`", "__gt__": "`>`",
        "__getitem__": "`x[i]`", "__setitem__": "`x[i] = …`", "__len__": "`len(x)`", "__iter__": "`for … in x`", "__call__": "`x(…)`",
@@ -66,6 +69,7 @@ class Learn:
         self.w, self.p, self.lk = w, w.p, w.lk
         self.doors = doors
         self.units, self.of, self.alias = {}, {}, {}                       # unit key -> unit; symbol id -> its unit's key
+        self.fronts = {d["path"] for d in doors if d.get("kind") == "library"}   # a library's front file uses what it hands out
         classes = {c for c in self.lk.classes if c in self.lk.symbols and not is_test(self.lk.symbols[c].path)}
         # a class with no methods of its own only gives data a shape (`Call`, `GPTConfig`, a C struct): it is taught with its file
         self.shapes = {c for c in classes if not self.methods(c)}
@@ -88,6 +92,7 @@ class Learn:
             if k and k not in self.door_of:
                 self.door_of[k] = d
         self._helper, self.met, self.group = {}, [], {}
+        self.home = {}                                                     # idea -> the unit that shows it most, where it is taught
 
     def methods(self, c) -> list:
         info = self.lk.classes.get(c)
@@ -125,6 +130,10 @@ class Learn:
             if sid.endswith(("html::", "htm::")):
                 for q in self.lk.file_imports.get(sid[:-2], ()):
                     add(self.of.get(f"{q}::"), "uses")
+            if sid.endswith("::") and sid[:-2] in self.fronts:
+                for q, names in self.lk.file_imports.get(sid[:-2], {}).items():
+                    for x in names if isinstance(names, (list, tuple, set)) else ():
+                        add(self.of.get(f"{q}::{x}"), "uses")
             s = self.lk.symbols[sid]
             init = s.name in ("__init__", "constructor") or s.role == "constructor"
             for e in sorted(self.lk.out.get(sid, ()), key=lambda e: e.span or (0, 0)):
@@ -179,11 +188,16 @@ class Learn:
         """Way in by way in, in the order a person uses them: first everything that way in relies on, each unit after what it builds on
         and, among those ready, the biggest foundation first; the way in itself last. A loop of units leaning on each other is cut at its heaviest."""
         done, out = set(), []
-        for i, d in enumerate(self.doors):
-            root = self.of.get(d["sid"])
-            if not root or root in done:
-                continue
-            left, todo = set(), [root]
+        for i, d in enumerate(self.doors + [None]):
+            if d is None:                                      # parts no way in reaches (a library's extras, imported on their own)
+                root = None
+                todo = [k for k in self.units if self.real(k) and k not in done and not self.helper(k)]
+            else:
+                root = self.of.get(d["sid"])
+                if not root or root in done:
+                    continue
+                todo = [root]
+            left = set()
             while todo:
                 k = todo.pop()
                 if k in left or k in done:
@@ -251,6 +265,8 @@ class Learn:
         said = first_sentence(self.w.say(m.id) or "", 140).rstrip(".")
         plain = said and len(said) <= 80 and not any(len(x) > 24 for x in re.findall(r"`([^`]*)`", said))
         text = doc or (said if plain else "")
+        if not text and m.name in OPS:
+            return f"{code(m.name)} (for {OPS[m.name]})"
         return f"{code(m.name)}, {text[:1].lower() + text[1:]}" if text else code(m.name)
 
     def steps(self, sid) -> list:
@@ -392,6 +408,14 @@ class Learn:
         why = d["why"]
         bits = [why[:1].upper() + why[1:] + "."]
         cmd = next((c["cmd"] for c in self.w.cmds if c["kind"] in ("run", "test") and c["path"] == d["path"]), "")
+        if kind == "library":
+            names = [(q, x) for q, v in self.lk.file_imports.get(d["path"], {}).items() if isinstance(v, (list, tuple, set)) for x in v if not x.startswith("_")]
+            names = [x for q, x in sorted(names, key=lambda qx: (f"{qx[0]}::{qx[1]}" not in self.lk.classes, -self.callers(f"{qx[0]}::{qx[1]}")))]   # classes, the most used first
+            pkg = d["path"].rsplit("/", 2)[-2]
+            if names and d["path"].endswith(".py"):
+                bits.append(f"Other programs use it by writing {code(f'from {pkg} import ' + ', '.join(names[:4]))}" + (f", and {len(names) - 4} more name{'s' if len(names) > 5 else ''}" if len(names) > 4 else "") + ".")
+            bits.append(self.ties(k, n))
+            return {"title": f"{DOOR_TITLE['library']}: `{pkg}`", "say": " ".join(b for b in bits if b), "parts": self.parts(k), "kind": "door"}
         users = sorted({q for q, i in self.lk.file_imports.items() if d["path"] in i and q != d["path"] and not is_test(q)})
         if not cmd and kind in ("server", "route") and users:
             bits.append(f"It is set going by {join_and([code(q.rsplit('/', 1)[-1]) for q in users[:3]])}, and then waits for requests.")
@@ -419,6 +443,141 @@ class Learn:
             bits.append("In order, it: " + " → ".join(chapters[:8]) + ".")
         bits.append(self.ties(k, n))
         return {"title": f"{DOOR_TITLE.get(kind, 'Running it')}: `{name}`", "say": " ".join(b for b in bits if b), "parts": self.parts(k), "kind": "door"}
+
+    # ------------------------------------------------------------------ the ideas
+
+    def ideas(self, sp, k, taught) -> list:
+        """The ideas a unit shows that no chapter before it taught, grouped by the parts that carry them: an idea and
+        another carried by the same methods (operator overloading and the chain rule, both in `__add__`) are one group."""
+        try:
+            found = sp.unit(sorted(self.units[k]["sids"]))
+        except Exception:
+            return []
+        groups = []
+        for f in found:
+            if f["id"] in taught or self.home.get(f["id"], k) != k:
+                continue
+            s = set(f["sids"])
+            g = next((g for g in groups if len(s & g["sids"]) * 2 >= min(len(s), len(g["sids"]))), None)
+            if g is None:
+                groups.append({"ids": [f["id"]], "sids": s, "line": f["line"]})
+            else:
+                g["ids"].append(f["id"])
+                g["sids"] |= s
+        return groups
+
+    @staticmethod
+    def idea_title(ids) -> str:
+        """`Topological order and backpropagation`: the ideas' titles, up to the colon, joined."""
+        heads = [idea_card(i)["title"].split(":")[0] for i in ids[:2]]
+        if len(heads) == 1:
+            return heads[0]
+        b = heads[1]
+        if not re.search(r"\w[A-Z]", b.split(" ")[0]):                     # `MVCC` and `LoRA` keep their capitals
+            b = b[:1].lower() + b[1:]
+        return f"{heads[0]}{', and ' if ' and ' in heads[0] + heads[1] else ' and '}{b}"
+
+    def idea_chapter(self, k, g) -> dict:
+        """A chapter for the ideas carried by a few parts of a class or file: what they are, and where they are done."""
+        u = self.units[k]
+        own = sorted((s for s in g["sids"] if s in self.lk.symbols), key=lambda s: (self.lk.symbols[s].span or (0,))[0])
+        fns = [self.lk.symbols[s] for s in own if self.lk.symbols[s].kind in FN]
+        said = [self.can(m) for m in fns[:3]]
+        more = f" ({len(fns) - 3} more {'does' if len(fns) == 4 else 'do'} the same)" if len(fns) > 3 else ""
+        names = [code(self.lk.symbols[s].name) for s in own[:3]]
+        bits = [f"In {code(u['name'])}: " + "; ".join(said) + more + "." if said else f"In {code(u['name'])}, see {join_and(names)}."]
+        title = f"{self.idea_title(g['ids'])}: " + ", ".join(f"`{self.lk.symbols[s].name}`" for s in own[:2]) + ("…" if len(own) > 2 else "")
+        return {"title": title, "say": " ".join(bits), "parts": [self.part(s) for s in own[:PARTS]], "kind": "idea",
+                "ideas": [idea_card(i) for i in g["ids"]]}
+
+    def with_ideas(self, k, n, sp, taught) -> list:
+        """A unit's chapter, and, when its ideas sit in different parts of it, a chapter for each of those ideas: after a
+        class's own chapter (the class comes first, then what its methods do), before a way in (it puts them to work)."""
+        main = self.chapter(k, n)
+        groups = self.ideas(sp, k, taught)
+        if not groups:
+            return [main]
+        u = self.units[k]
+        mine = {k} | {s for s in u["sids"] if self.lk.symbols[s].kind == "module" or self.lk.symbols[s].role == "constructor"
+                      or self.lk.symbols[s].name in ("__init__", "constructor", "new", "New")}
+        if k in self.door_of:
+            mine.add(self.door_of[k]["sid"])
+        if u["kind"] == "class":                                            # the method that does what the class is for is told in its chapter
+            ms = self.w.members(k)
+            lead = next((m for name in MAIN for m in ms if m.name == name), None)
+            if lead is None and len([m for m in ms if not m.name.startswith("_")]) <= 3:
+                lead = next((m for name in PLAIN for m in ms if m.name == name), None)
+            if lead is not None:
+                mine.add(lead.id)
+        small = len(n) <= 3                                                # a program of one or two files is taught by its ideas
+        most = 2 * SPLIT if small else SPLIT
+        # what a part is about comes first; dropout, and in a big program a lock or a binary search, is only a box
+        low = lambda i: (IDEAS[i]["minor"], IDEAS[i]["general"] and not small)
+        rank = lambda g: (min(low(i) for i in g["ids"]), -len(g["sids"]))
+        groups.sort(key=rank)
+        if len(groups) == 1:
+            keep, split = groups, []
+        else:
+            keep = [g for g in groups if g["sids"] & mine or rank(g)[0] != (False, False)]
+            split = [g for g in groups if g not in keep]
+            keep += split[most:]
+            split = split[:most]
+            if split and not any(rank(g)[0] == (False, False) for g in keep) and k not in self.door_of:
+                keep, split = keep + split[:1], split[1:]                  # a class's or file's own chapter teaches its main idea
+        keep.sort(key=rank)
+        ids = sorted((i for g in keep for i in g["ids"]), key=low)
+        named = [i for i in (keep[0]["ids"] if keep else ()) if low(i) == (False, False)]
+        for g in groups:
+            taught.update(g["ids"])
+        if ids:
+            main["ideas"] = [idea_card(i) for i in ids[:CARDS]]
+            if main["kind"] in ("class", "file") and named:
+                head, _, doc = main["title"].partition(": ")
+                if doc:                                                     # the author's few words move from the title to the text
+                    main["say"] = f"{doc[:1].upper() + doc[1:]}. " + main["say"]
+                main["title"] = f"{self.idea_title(named)}: {head}"
+        subs = [self.idea_chapter(k, g) for g in sorted(split, key=lambda g: g["line"])]   # in the author's order
+        return subs + [main] if k in self.door_of else [main] + subs
+
+    def strength(self, sp, k) -> dict:
+        """{idea: how many of the unit's parts show it}."""
+        try:
+            return {f["id"]: len(f["sids"]) for f in sp.unit(sorted(self.units[k]["sids"]))}
+        except Exception:
+            return {}
+
+    def homes(self, sp, chosen) -> dict:
+        """Each idea is taught in the chosen part that shows it most (Redis's eviction in `evict.c`, not in the networking
+        code that also evicts clients). A part met later takes an idea over only when it shows it in more than twice as many
+        places: `bench.py` copying `train.py`'s `get_batch` leaves it in `train.py`."""
+        best = {}
+        for k in chosen:
+            for i, s in self.strength(sp, k).items():
+                if i not in best or s > 2 * best[i][0]:
+                    best[i] = (s, k)
+        return {i: k for i, (s, k) in best.items()}
+
+    def idea_parts(self, sp, rest, keep, score) -> set:
+        """In a big repository the chapters picked by how much is built on them can miss what the program is about (Redis's
+        event loop, its snapshots, its log): a part becomes a chapter too when it is clearly the home of an idea, one that no
+        chosen part shows or shows far less. The parts that are home to most ideas come first."""
+        big = lambda i: not IDEAS[i]["minor"] and not IDEAS[i]["general"]
+        best = {}
+        for k in keep:
+            for i, s in self.strength(sp, k).items():
+                best[i] = max(best.get(i, 0), s)
+        pool = sorted((k for k in rest if k not in keep and not self.helper(k)), key=lambda k: -score[k])[:POOL]
+        got = {k: {i: s for i, s in self.strength(sp, k).items() if big(i)} for k in pool}
+        gain = lambda k: [i for i, s in got[k].items() if not best.get(i) or s > 2 * best[i]]
+        out = set()
+        while len(out) < OTHERS:
+            k = max((k for k in pool if k not in out and gain(k)), key=lambda k: (len(gain(k)), score[k]), default=None)
+            if k is None:
+                break
+            out.add(k)
+            for i, s in got[k].items():
+                best[i] = max(best.get(i, 0), s)
+        return out
 
     def tests(self) -> dict | None:
         fns = [s for s in self.lk.symbols.values() if is_test(s.path) and s.kind in FN and "." not in s.id.partition("::")[2]]
@@ -499,12 +658,21 @@ class Learn:
                     per[self.units[k]["path"]] += 1
                     keep.add(k)
                     took += 1
+        sp, taught = self.p.once("spotter", lambda: Spotter(self.p)), set()
+        if len(rest) > OTHERS:
+            keep |= self.idea_parts(sp, rest, keep, score)
         chosen = [k for k in order if k in keep]
         if not chosen:
             return None
         n = {k: i + 1 for i, k in enumerate(chosen)}
-        chapters = [self.chapter(k, n) for k in chosen]
+        self.home = self.homes(sp, chosen)
+        chapters = [c for k in chosen for c in self.with_ideas(k, n, sp, taught)]
         chapters += [c for c in (self.helpers(), self.tests()) if c]
+        try:
+            big = [idea_card(f["id"]) for f in sp.repo()]
+        except Exception:
+            big = []
+        seen = list(dict.fromkeys(i["title"].split(":")[0] for c in chapters for i in c.get("ideas", ())))
         core = [k for k in sorted(rest, key=lambda k: -self.fan[k]) if k in n and self.fan[k] >= 2][:2]
 
         def named(k):
@@ -515,6 +683,9 @@ class Learn:
                     f"goes on to what is made from {'them' if len(core) > 1 else 'it'}, and then to the programs that put it all to work.")
         else:
             idea = "The guide takes each way into the program in the order a person would use it, and before each one the parts it relies on."
+        if len(seen) >= 2:
+            idea += (f" On the way it explains {len(seen)} ideas the code is built from, each where it first shows up: "
+                     + join_and(seen[:8] + ([f"{len(seen) - 8} more"] if len(seen) > 8 else [])) + ".")
         if len([c for c in chapters if c["kind"] not in ("tests", "helpers")]) < 2:
             return None                                                    # one chapter is the walk below, said twice
-        return {"repo": "", "made": True, "what": what, "idea": idea, "source": None, "run": self.run(), "chapters": chapters, "notes": {}}
+        return {"repo": "", "made": True, "what": what, "idea": idea, "big": big, "source": None, "run": self.run(), "chapters": chapters, "notes": {}}

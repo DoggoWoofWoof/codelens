@@ -20,7 +20,9 @@ MAX_SOURCE = 600_000            # bytes; bigger "source" files are nearly always
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "env", "site-packages", "dist", "build", "out", ".next", ".nuxt", "target",
              "__pycache__", ".cache", ".idea", ".vscode", "coverage", ".pytest_cache", ".mypy_cache", ".ruff_cache", "bower_components",
-             ".gradle", ".expo", ".turbo", "Pods", ".tox", "htmlcov", ".ipynb_checkpoints", "wandb", ".eggs"}
+             ".gradle", ".expo", ".turbo", "Pods", ".tox", "htmlcov", ".ipynb_checkpoints", "wandb", ".eggs",
+             # other people's code copied in (Redis keeps jemalloc and Lua in deps/, Go programs keep libraries in vendor/)
+             "deps", "vendor", "third_party", "third-party", "thirdparty", "3rdparty"}
 GENERATED = re.compile(r"(\.pb\.go|\.pb\.gw\.go|(^|/)(zz_generated[^/]*|bindata|[^/]*_gen)\.go|\.min\.(js|css)|\.bundle\.js|\.d\.ts|_pb2\.py|\.generated\.\w+|-lock\.json|\.lock)$", re.I)
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample|template)[^/]*)?|[^/]*\.(pem|key|pfx|p12)|id_rsa[^/]*|credentials\.json)$", re.I)
 

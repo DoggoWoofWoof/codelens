@@ -243,10 +243,20 @@ class Walk:
                 continue
             self.steps.append(self.door_card(d, n))
             share = LIMIT if len(self.doors) == 1 else max(6, round(LIMIT * reach[d["sid"]] / total))
-            self.run_from(d["sid"], min(LIMIT, len(self.steps) + share))
+            self.run_from(d["sid"], min(LIMIT, len(self.steps) + share), self.handed_out(d) if d.get("kind") == "library" else ())
 
-    def run_from(self, start, stop):
-        stack = [("fn", start, None, None, 0)]
+    def handed_out(self, d) -> list:
+        """What a library's front file hands out, as places to walk to: its classes first (the one named after the
+        package, `TinyDB` in `tinydb`, before the rest), the most used first."""
+        out = [f"{q}::{x}" for q, v in self.lk.file_imports.get(d["path"], {}).items() if isinstance(v, (list, tuple, set))
+               for x in v if not x.startswith("_") and f"{q}::{x}" in self.lk.symbols]
+        used = lambda sid: len({e.src for e in self.lk.inc.get(sid, ()) if e.kind in CALLS})
+        pkg = d["path"].rsplit("/", 2)[-2].lower() if "/" in d["path"] else ""
+        out.sort(key=lambda sid: (sid not in self.lk.classes, self.lk.symbols[sid].name.lower() != pkg, -used(sid)))
+        return [("class" if sid in self.lk.classes else "fn", sid, d["sid"], None, 1) for sid in out]
+
+    def run_from(self, start, stop, then=()):
+        stack = list(reversed(then)) + [("fn", start, None, None, 0)]
         while stack and len(self.steps) < stop:
             kind, sid, parent, edge, depth = stack.pop()
             if sid in self.seen or sid in self.opened:
@@ -330,6 +340,11 @@ class Walk:
         """What the function that leads here does with it: the line that needs it, said in words."""
         if parent is not None and parent.endswith(("html::", "htm::")):
             return {"text": "The page loads it with a `<script>` tag, so the browser runs it as soon as the page opens.", "notes": [], "path": self.lk.symbols[parent].path, "span": None}
+        if parent is not None and edge is None and parent.endswith("__init__.py::"):
+            s, pkg = self.lk.symbols[sid], parent[:-len("/__init__.py::")].rsplit("/", 1)[-1]
+            name = (s.qual or s.name).split(".")[0]
+            return {"text": f"The library hands it out: other programs bring it in with {code(f'from {pkg} import {name}')}.", "notes": [],
+                    "path": self.lk.symbols[parent].path, "span": None}
         if parent is None or edge is None:
             return {}
         if edge.kind == "http":

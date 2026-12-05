@@ -67,12 +67,20 @@ export class OrderView {
     return h("section.o-guide", h("h2", "Learn it in this order"),
       g.made
         ? [h("p", "This guide was worked out from the code, not written by hand. Each part comes after the parts it is built on, and the programs that put them to work come last. " +
-            "Its sentences are put together from the code, its docstrings and comments, and the README, so read it as a map of where to look and in what order; the steps below say how each part works."),
-          g.idea && h("p", prose(g.idea))]
+            "Its sentences are put together from the code, its docstrings and comments, and the README, so read it as a map of where to look and in what order; the steps below say how each part works. " +
+            "The boxes that explain an idea were written once, by hand, for every program that uses that idea, and appear where the code shows its signs, so take each as very likely rather than certain."),
+          g.idea && h("p", prose(g.idea)),
+          g.big?.length > 0 && h("div.o-ideas", g.big.map(i => this.idea(i)))]
         : h("p", "This guide was written by hand for this repository. It builds the ideas up from the smallest piece, the order that is easiest to learn in, which is not always the order the program runs in.",
           g.source && [" It follows the order of ", h("a", { href: g.source.url, target: "_blank", rel: "noopener" }, g.source.text), "."]),
       h("ol.o-chapters", g.chapters.map(c => h("li", { "data-kind": c.kind || "" }, h("h3", prose(c.title)), h("p", prose(c.say)),
+        c.ideas?.length > 0 && h("div.o-ideas", c.ideas.map(i => this.idea(i))),
         c.parts.length > 0 && h("div.chips", c.parts.map(p => points(h("button.chip", { type: "button", onclick: open(p), title: p.path }, h("code", p.name)), p.path, p.span)))))));
+  }
+
+  /** One idea the code is built from: what it is, and why it works. The text is written once and shipped; the code only decides where it goes. */
+  idea(i) {
+    return h("div.o-idea", h("b", prose(i.title)), h("p", prose(i.what)), h("p.o-why", h("span", "Why it works: "), prose(i.why)));
   }
 
   /** Every command found in the README, grouped as setting up, running and checking. */

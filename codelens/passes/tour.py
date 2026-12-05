@@ -56,6 +56,25 @@ def main_of(f):
     return next((s for s in f.symbols if s.name == "main" and s.kind in ("function", "method") and (f.lang == "java" or not s.parent)), None)
 
 
+def test_only(project, f, m) -> bool:
+    """A C `main` kept to try one file on its own: it sits inside `#ifdef SIPHASH_TEST` and is not the program."""
+    try:
+        lines = ingest.read_source(project.root, f.path).split("\n")[:(m.span or (0,))[0]]
+    except (OSError, AttributeError):
+        return False
+    depth = 0
+    for ln in reversed(lines):
+        s = ln.strip()
+        if re.match(r"#\s*endif", s):
+            depth += 1
+        elif re.match(r"#\s*if", s):
+            if depth == 0:                                   # `#ifndef X_TEST` and `#if !defined(...)` keep it when not testing
+                return not re.match(r"#\s*ifndef", s) and "!" not in s and \
+                    bool(re.search(r"TEST|BENCH|DEMO|EXAMPLE|STANDALONE|(?<![a-z])MAIN", s, re.I))
+            depth -= 1
+    return False
+
+
 def entry_points(project) -> list:
     """[{path, sid, why, kind}] best first."""
     lk, out, seen = project.linker, [], set()
@@ -85,6 +104,8 @@ def entry_points(project) -> list:
     for p, f in project.facts.items():
         if f.lang in ("c", "java", "go", "rust"):
             m = main_of(f)
+            if m and f.lang == "c" and test_only(project, f, m):
+                continue
             if m:
                 name = p.split("/")[-2] if "/" in p and re.search(r"(^|/)(cmd|bin)/[^/]+/main\.(go|rs)$", p) else p.rsplit("/", 1)[-1][:-3] if re.search(r"(^|/)src/bin/[^/]+\.rs$", p) else ""
                 add(p, m.id, f"has `main()`, where the program{' ' + code(name) if name else ''} starts", "main", 9 + (reach(p) if f.lang in ("go", "rust") else 0) - 5 * bool(EXAMPLE.search(p)))
@@ -96,6 +117,10 @@ def entry_points(project) -> list:
             add(p, f"{p}::", "puts the React app on the page", "client", 9.5)
         elif re.search(r"(^|/)app/layout\.(jsx?|tsx?)$", p):
             add(p, f"{p}::", "is the frame around every page", "client", 9)
+        elif f.lang == "python" and re.search(r"^(src/|lib/)?[\w-]+/__init__\.py$", p) and \
+                sum(len(v) for q, v in lk.file_imports.get(p, {}).items() if q.startswith(p.rsplit("/", 1)[0] + "/")) >= 2:
+            # a package that hands out names from its own modules: the front of a library
+            add(p, f"{p}::", "is the front of the library: it hands out what other programs use", "library", 6.5)
         elif f.has_main:
             fan = len({q for q, i in lk.file_imports.items() if p in i})
             add(p, f"{p}::", "is run directly (`if __name__ == \"__main__\"`)", "script", 7 - fan * 0.5 + (2 if re.search(r"(main|app|run|train|demo)", p.split("/")[-1]) else 0) + min(len(lk.file_imports.get(p, ())), 6) * 0.3)
