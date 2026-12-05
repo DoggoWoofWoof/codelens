@@ -53,6 +53,12 @@ async function openRepo({ what, all }) {
     say({ stage: "Looking at the files", done: 0, total: 0 });
     r = what.handle ? await folder(what.handle, skip, n => say({ stage: `Looking at the files: ${n.toLocaleString()} so far`, done: 0, total: 0 })) : what.zip ? await zip(what.zip) : picked(what.files, skip);
     r.id = what.id;
+    // What its .gitignore files leave out (other people's code cloned beside it, outputs) stays out, as git would show it.
+    const rules = r.names.filter(n => n === ".gitignore" || n.endsWith("/.gitignore")), texts = {};
+    if (rules.length) {
+      await many(rules, async p => { texts[p] = r.file ? await (await r.file(p)).text() : new TextDecoder().decode(await r.read(p) || new Uint8Array()); });
+      r.names = ask("unignored", JSON.stringify(r.names), JSON.stringify(texts));
+    }
   }
   // Which of them matter, and which of those are needed before the code can be read.
   const pick = ask("choose", JSON.stringify(r.list || r.names), r.names ? "names" : "pairs");

@@ -91,6 +91,15 @@ def list_files(root: Path) -> tuple[list, dict]:
             names += [f if rel == "." else f"{rel}/{f}" for f in files]
             if len(names) > 300_000:
                 break
+        texts = {}
+        for n in names:                                         # no git here, but its .gitignore files still say what is not the project's own
+            if n == ".gitignore" or n.endswith("/.gitignore"):
+                try:
+                    if os.lstat(root / n).st_size < 1_000_000 and (root / n).is_file() and not (root / n).is_symlink():
+                        texts[n] = (root / n).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    pass
+        names = unignored(names, texts)                         # the same rule as a folder picked in the browser
     base = str(root)
 
     def size(n):
@@ -100,6 +109,90 @@ def list_files(root: Path) -> tuple[list, dict]:
             return None
         return st.st_size if stat.S_ISREG(st.st_mode) else None
     return choose(names, size)
+
+
+def _glob(p: str) -> str:
+    """One .gitignore pattern as a regular expression: `*` and `?` stay inside a folder, `**` crosses folders."""
+    out, i, n = [], 0, len(p)
+    while i < n:
+        c = p[i]
+        if c == "*" and p.startswith("**", i) and (i == 0 or p[i - 1] == "/") and (i + 2 == n or p[i + 2] == "/"):
+            if i + 2 == n:
+                out.append(".*")                                  # `logs/**`: everything inside
+                i += 2
+            else:
+                out.append("(?:.*/)?")                            # `**/x`, `a/**/b`: no folders or any number of them
+                i += 3
+            continue
+        if c == "*":
+            out.append("[^/]*")
+            while i + 1 < n and p[i + 1] == "*":
+                i += 1
+        elif c == "?":
+            out.append("[^/]")
+        elif c == "[" and "]" in p[i + 2:]:
+            j = p.index("]", i + 2)
+            body = p[i + 1:j]
+            out.append("[" + ("^" + body[1:] if body.startswith("!") else body).replace("\\", "\\\\") + "]")
+            i = j + 1
+            continue
+        elif c == "\\" and i + 1 < n:
+            out.append(re.escape(p[i + 1]))
+            i += 2
+            continue
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return "".join(out)
+
+
+def _rule(line: str):
+    """(pattern, re-includes?, folders only?) for one line of a .gitignore, or None for a blank line or a comment."""
+    if not line.strip() or line.startswith("#"):
+        return None
+    line = re.sub(r"(?<!\\)[ \t]+$", "", line)
+    neg = line.startswith("!")
+    if neg:
+        line = line[1:]
+    if line.startswith(("\\!", "\\#")):
+        line = line[1:]
+    folders = line.endswith("/")
+    line = line.rstrip("/")
+    if not line:
+        return None
+    anchored = "/" in line                                        # `/x` and `a/b` count from the .gitignore's folder
+    body = _glob(line.lstrip("/"))
+    if body.count("[^/]*") + body.count("(?:.*/)?") + body.endswith(".*") > 3:   # `*a*a*a*b` can take minutes on one long name: left out
+        return None
+    return re.compile(("" if anchored else "(?:.*/)?") + body), neg, folders
+
+
+def unignored(names: list, ignores: dict) -> list:
+    """The names git would not ignore, for a folder read without git (a folder or a zip picked in the browser).
+    `ignores` maps each .gitignore's path to its text. As in git: a .gitignore counts for its own folder and below, a
+    later line beats an earlier one, a deeper file beats a shallower one, and nothing inside an ignored folder comes back."""
+    rules = {}
+    for path, text in ignores.items():
+        rules[path.rsplit("/", 1)[0] if "/" in path else ""] = [r for r in map(_rule, text.splitlines()) if r]
+    if not any(rules.values()):
+        return list(names)
+
+    def ignored(item: str, folder: bool) -> bool:
+        out, parts = False, item.split("/")
+        for k in range(len(parts)):                               # the .gitignore of each folder above the item, top first
+            for rx, neg, only in rules.get("/".join(parts[:k]), ()):
+                if (folder or not only) and rx.fullmatch("/".join(parts[k:])):
+                    out = not neg
+        return out
+
+    gone = {}
+
+    def out(d: str) -> bool:
+        if d not in gone:
+            up = d.rsplit("/", 1)[0] if "/" in d else None
+            gone[d] = (up is not None and out(up)) or ignored(d, True)
+        return gone[d]
+    return [n for n in names if not ("/" in n and out(n.rsplit("/", 1)[0])) and not ignored(n, False)]
 
 
 def git_names(root: Path, depth: int = 0) -> list | None:

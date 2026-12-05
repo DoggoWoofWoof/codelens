@@ -157,6 +157,12 @@ def skipped_folders() -> str:
     return json.dumps(sorted(SKIP_DIRS))
 
 
+def unignored(names: str, ignores: str) -> str:
+    """A folder or a zip from this computer, without what its .gitignore files leave out: git would not show it either."""
+    from . import ingest
+    return json.dumps(ingest.unignored(json.loads(names), json.loads(ignores)))
+
+
 def choose(files: str, how: str) -> str:
     """The files worth listing, out of all names (or [name, size] pairs) a repository has."""
     from . import ingest
