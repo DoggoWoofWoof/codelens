@@ -118,6 +118,38 @@ MISSING = object()
 MAX_TEXT, MAX_LIST, MAX_BITS = 60_000, 20_000, 2048       # a repo is untrusted: no value may grow without end
 
 
+def flat(xs, depth=1) -> list:
+    """JavaScript's `xs.flat(depth)`: lists inside are opened `depth` levels deep (Infinity: all of them)."""
+    out = []
+    for x in xs:
+        if isinstance(x, list) and depth >= 1 and len(out) < MAX_LIST:
+            out += flat(x, depth - 1)
+        else:
+            out.append(x)
+    return out
+
+
+NUMBER_NAME = re.compile(r"(?i)(^|_)(count|total|size|length|width|height|age|price|amount|score|index|year|lines|files|bytes|when|time)$|[a-z](Count|Total|Size|Index)$")
+
+
+def type_of(v: Sym):
+    """`typeof x` for a value known only by name: what it most likely is, so `typeof row.name === "string"` keeps the name
+    on the screen. A value that could be anything stays unknown."""
+    t = {"count": "number", "bool": "boolean", "text": "string"}.get(v.tag)
+    if t:
+        return t
+    if v.tag in ("item", "data", "resp", "props", "entries", "tensor"):
+        return "object"
+    leaf = v.label.rsplit(".", 1)[-1] if "." in v.label and not v.tag else ""
+    if not leaf.isidentifier():
+        return Sym(f"typeof {v.label}")
+    if re.match(r"(is|has|can|should)[A-Z_]", leaf):
+        return "boolean"
+    if re.match(r"on[A-Z]", leaf):
+        return "function"
+    return "number" if NUMBER_NAME.search(leaf) else "string"
+
+
 def too_big(op, a, b) -> bool:
     """Would this produce something huge? Checked *before* computing it."""
     if op == "+" and isinstance(a, (str, list, tuple)) and isinstance(b, (str, list, tuple)):
@@ -801,7 +833,7 @@ class Interp:
             return -v if e.op == "-" else +v if e.op == "+" else ~v if e.op == "~" and isinstance(v, int) else v
         if e.op == "typeof":
             return "undefined" if v is None else "string" if isinstance(v, str) else "boolean" if isinstance(v, bool) else "number" if isinstance(v, (int, float)) else \
-                "function" if isinstance(v, (Fn, Native)) else Sym(f"typeof {self.label(v)}") if isinstance(v, Sym) else "object"
+                "function" if isinstance(v, (Fn, Native)) else type_of(v) if isinstance(v, Sym) else "object"
         h = self.binary_hook("neg", v, None, e, env) if e.op == "-" else MISSING
         if h is not MISSING:
             return h
@@ -1254,7 +1286,7 @@ class Interp:
             r = {"slice": lambda i=0, j=None: xs[i:j], "concat": lambda *ys: xs + [z for y in ys for z in (y if isinstance(y, list) else [y])], "join": lambda s=",": self.join(xs, s), "reverse": lambda: o.reverse() or o if isinstance(o, list) else xs[::-1],
                  "toReversed": lambda: xs[::-1], "includes": lambda x: x in xs, "indexOf": lambda x: xs.index(x) if x in xs else -1, "index": lambda x: xs.index(x), "count": lambda x: xs.count(x), "copy": lambda: xs,
                  "at": lambda i: xs[i] if -len(xs) <= i < len(xs) else None, "keys": lambda: list(range(len(xs))), "entries": lambda: [[i, x] for i, x in enumerate(xs)], "values": lambda: xs, "fill": lambda v=None, *_: [v] * len(xs),
-                 "flat": lambda *_: [y for x in xs for y in (x if isinstance(x, list) else [x])], "toString": lambda: self.text(xs), "add": lambda x: None if x in o else o.append(x)}.get(name)
+                 "flat": lambda d=1, *_: flat(xs, d if isinstance(d, (int, float)) and not isinstance(d, bool) else 1),"toString": lambda: self.text(xs), "add": lambda x: None if x in o else o.append(x)}.get(name)
             return r(*args) if r else MISSING
         except (TypeError, ValueError, IndexError, KeyError, AttributeError):
             return Sym(f"{name}()")

@@ -61,14 +61,20 @@ export class Graph {
     this.plane.replaceChildren(...nodes.map(n => n.el));
     this.plane.style.transform = "none";
     for (const n of nodes) { n.el.classList.add("node"); n.w = n.el.offsetWidth; n.h = n.el.offsetHeight; }
-    const dirs = this.opt.dir === "best" ? ["TB", "LR"] : [this.opt.dir];
-    let best = null;
-    for (const dir of dirs) {
-      const g = this.place(dir, groups), a = g.graph(), wide = Math.min(1, (this.box.clientWidth - 40 || 600) / a.width), high = Math.min(1, (this.box.clientHeight - 40 || 500) / a.height), room = this.opt.fit === "all" ? Math.min(wide, high) : wide * (.6 + .4 * high);
-      if (!best || room > best.room * 1.05) best = { g, dir, room };
+    const packed = !!(this.opt.grid && groups.length);
+    this.plane.classList.toggle("packed", packed);
+    if (packed) { this.dir = "TB"; this.paint(this.pack(groups), groups); }
+    else {
+      const dirs = this.opt.dir === "best" ? ["TB", "LR"] : [this.opt.dir];
+      let best = null;
+      for (const dir of dirs) {
+        const g = this.place(dir, groups), a = g.graph(), wide = Math.min(1, (this.box.clientWidth - 40 || 600) / a.width), high = Math.min(1, (this.box.clientHeight - 40 || 500) / a.height), room = this.opt.fit === "all" ? Math.min(wide, high) : wide * (.6 + .4 * high);
+        if (!best || room > best.room * 1.05) best = { g, dir, room };
+      }
+      this.dir = best.dir;
+      this.paint(best.g, groups);
     }
-    this.dir = best.dir;
-    this.paint(best.g, groups);
+    this.sel = null;
     if (old) { this.zoom(old.s); this.box.scrollLeft = old.x; this.box.scrollTop = old.y; } else this.fit();
   }
 
@@ -88,6 +94,49 @@ export class Graph {
     return g;
   }
 
+  /** Frames (groups) packed in rows with their boxes inside, so a whole folder tree is readable at once.
+   *  Returns the few parts of a laid-out dagre graph that paint() reads. Lines run in a slight curve from box to box. */
+  pack(groups) {
+    const GAP = 16, PAD = 12, HEAD = 28, at = new Map(), ids = new Set(groups.map(r => r.id)), kids = new Map([[null, []]]);
+    for (const r of groups) kids.set(r.id, []);
+    for (const r of groups) kids.get(ids.has(r.parent) ? r.parent : null).push({ frame: r });
+    for (const n of this.nodes) kids.get(ids.has(n.group) ? n.group : null).push({ node: n });
+    const aspect = Math.max(.7, Math.min(2.4, (this.box.clientWidth || 800) / (this.box.clientHeight || 600)));
+    const rows = (list, aim) => {
+      let x = 0, y = 0, row = 0, w = 0;
+      for (const it of list) {
+        if (x > 0 && x + it.w > aim) { x = 0; y += row + GAP; row = 0; }
+        it.x = x; it.y = y; x += it.w + GAP; row = Math.max(row, it.h); w = Math.max(w, x - GAP);
+      }
+      return [w, y + row];
+    };
+    const size = id => {                                   // a frame is as big as what it holds, laid out about as wide as it is tall
+      const list = kids.get(id);
+      for (const it of list) if (it.frame) [it.w, it.h] = size(it.frame.id); else [it.w, it.h] = [it.node.w, it.node.h];
+      list.sort((a, b) => !!a.frame - !!b.frame);          // its own files first, then the folders opened inside it
+      const area = list.reduce((a, it) => a + (it.w + GAP) * (it.h + GAP), 0), widest = Math.max(0, ...list.map(it => it.w));
+      const [w, h] = rows(list, Math.max(widest, Math.sqrt(area * (id ? 1.5 : aspect))));
+      return id ? [Math.max(w, 120) + 2 * PAD, h + HEAD + PAD] : [w, h];
+    };
+    const [W, H] = size(null);
+    const put = (id, ox, oy) => {
+      for (const it of kids.get(id)) {
+        const b = { x: ox + it.x + it.w / 2, y: oy + it.y + it.h / 2, width: it.w, height: it.h };
+        if (it.frame) { at.set(it.frame.id, b); put(it.frame.id, ox + it.x + PAD, oy + it.y + HEAD); } else at.set(String(it.node.id), b);
+      }
+    };
+    put(null, 10, 10);
+    const rim = (b, tx, ty) => { const dx = tx - b.x, dy = ty - b.y, s = Math.min(Math.abs((b.width / 2 + 4) / (dx || 1e-9)), Math.abs((b.height / 2 + 4) / (dy || 1e-9))); return [b.x + dx * s, b.y + dy * s]; };
+    const line = (a, b) => {
+      if (!a || !b) return null;
+      const p = rim(a, b.x, b.y), q = rim(b, a.x, a.y), len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, bend = Math.min(36, len * .12);
+      const mx = (p[0] + q[0]) / 2 - (q[1] - p[1]) / len * bend, my = (p[1] + q[1]) / 2 + (q[0] - p[0]) / len * bend;
+      return { x: mx, y: my, points: [{ x: p[0], y: p[1] }, { x: mx, y: my }, { x: q[0], y: q[1] }] };
+    };
+    return { graph: () => ({ width: W + 20, height: H + 20 }), node: id => at.get(String(id)), parent: id => { const r = groups.find(x => x.id === id); return r && ids.has(r.parent) ? r.parent : undefined; },
+      edge: (from, to) => line(at.get(String(from)), at.get(String(to))) };
+  }
+
   paint(g, groups) {
     const a = g.graph();
     this.w = Math.ceil(a.width); this.hgt = Math.ceil(a.height);
@@ -96,7 +145,7 @@ export class Graph {
     for (const r of groups) {
       const b = g.node(r.id);
       if (!b || !(b.width > 0)) continue;
-      r.el = h("div.cluster", { style: { left: b.x - b.width / 2 + "px", top: b.y - b.height / 2 + "px", width: b.width + "px", height: b.height + "px" } }, r.label && h("button", { type: "button", title: r.title || null, onclick: r.act }, icon("minus", 10), r.label));
+      r.el = h("div.cluster", { style: { left: b.x - b.width / 2 + "px", top: b.y - b.height / 2 + "px", width: b.width + "px", height: b.height + "px" } }, r.label && h("button", { type: "button", title: r.title || null, onclick: r.act }, icon(r.icon || "minus", 10), r.label));
       boxes.push([g.parent(r.id) ? 1 : 0, r.el]);
     }
     for (const n of this.nodes) { const p = g.node(String(n.id)); n.x = p.x; n.y = p.y; n.el.style.left = p.x - n.w / 2 + "px"; n.el.style.top = p.y - n.h / 2 + "px"; }
@@ -124,7 +173,7 @@ export class Graph {
     this.plane.append(...labels);
     for (const n of this.nodes) {
       n.el.onpointerenter = () => this.focus(n);
-      n.el.onpointerleave = () => this.focus(null);
+      n.el.onpointerleave = () => this.focus(this.sel);
     }
   }
 
@@ -155,6 +204,7 @@ export class Graph {
   here(id, scroll = true) {
     for (const n of this.nodes) n.el.classList.toggle("here", n.id === id);
     const n = this.nodes.find(x => x.id === id);
+    if (this.plane.classList.contains("packed")) { this.sel = n || null; this.focus(this.sel); }   // a picked box keeps its lines lit
     if (!n || !scroll) return;
     this.held = true;
     const b = this.box, x = this.plane.offsetLeft + n.x * this.scale, y = n.y * this.scale + 16, mh = n.h * this.scale / 2 + 12, mw = n.w * this.scale / 2 + 12;

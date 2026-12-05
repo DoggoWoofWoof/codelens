@@ -125,7 +125,15 @@ def get_trace(p, q):
 
 def get_map(p, q):
     at = q.get("at", "")
-    return graph.zoom_file(p, at) if at in p.facts else graph.zoom(p, at, bool(number(q, "tests")), bool(number(q, "first")))
+    if at in p.facts:
+        return graph.zoom_file(p, at)
+    m = graph.zoom(p, at, bool(number(q, "tests")), bool(number(q, "first")))
+    inside = [n for n in m["nodes"] if n["kind"] != "outside"]
+    if len(inside) == 1 and inside[0]["kind"] == "file":       # all the code is one file: one box says nothing, its functions do
+        f = graph.zoom_file(p, inside[0]["id"])
+        if f["nodes"]:
+            return f
+    return m
 
 
 # --------------------------------------------------------------------------- lenses

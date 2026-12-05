@@ -12,7 +12,7 @@ export class MapView {
     this.main = h("div.wrap");
     this.foot = h("div.foot", { hidden: true });
     this.el = h("div.view", h("div.bar", this.way, h("span.gap"), this.tests), this.main, this.foot);
-    this.graph = new Graph({ dir: "best", fit: "all", gap: [22, 56], floor: .6 });
+    this.graph = new Graph({ dir: "best", fit: "all", gap: [22, 56], floor: .6, grid: true });
   }
 
   show(now) {
@@ -30,10 +30,18 @@ export class MapView {
       const joined = new Set(m.edges.flatMap(e => [e.from, e.to])), lone = m.nodes.filter(n => !joined.has(n.id)), on = m.nodes.filter(n => joined.has(n.id));
       const few = !on.length && lone.length <= 12, ns = few ? lone : on;
       if (ns.length) fill(this.main, this.graph.el, !few && lone.length > 0 && this.strip(lone, m)); else fill(this.main, h("div.scroll", this.strip(lone, m)));
-      if (ns.length) this.graph.draw({ nodes: ns.map(n => ({ id: n.id, el: this.boxOf(n), path: n.span ? n.path : null, span: n.span })), edges: m.edges.map(e => this.edge(e)) });
+      if (ns.length) this.graph.draw({ nodes: ns.map(n => ({ id: n.id, el: this.boxOf(n), group: n.group || null, path: n.span ? n.path : null, span: n.span })), edges: m.edges.map(e => this.edge(e)), groups: this.frames(m, ns) });
       fill(this.foot, this.legend(m));
       this.foot.hidden = false;
     }, "Drawing the map…");
+  }
+
+  /** Folders drawn open: a frame around their boxes, named at the top. Only frames with a box in them are drawn. */
+  frames(m, ns) {
+    const fs = m.frames || [], live = new Set();
+    for (const n of ns) for (let f = fs.find(x => x.id === n.group); f && !live.has(f.id); f = fs.find(x => x.id === f.parent)) live.add(f.id);
+    return fs.filter(f => live.has(f.id)).map(f => ({ id: f.id, parent: f.parent || null, label: f.name + "/", icon: "folder",
+      title: `${f.path}: ${plural(f.files, "file")}, ${plural(f.lines, "line")}.${f.about ? " " + f.about : ""} Click to see only this folder.`, act: () => this.cx.go({ v: "map", at: f.path }) }));
   }
 
   trail(m) {
@@ -79,7 +87,7 @@ export class MapView {
 
   legend(m) {
     const roles = [...new Set(m.nodes.map(n => n.role).filter(Boolean))].sort((a, b) => Object.keys(ROLES).indexOf(a) - Object.keys(ROLES).indexOf(b));
-    return h("div.legend", roles.map(r => h("span", tile(r), ROLES[r] || r)), m.edges.length > 0 && h("span", h("i.dash"), "an arrow points at what is used"), m.edges.some(e => e.conf === 0) && h("span", h("i.dash.guess"), "a guess"), h("span.gap"), h("span", m.level === "folder" ? "Click a folder to go in, a file to read it." : "Click a function to read it."));
+    return h("div.legend", roles.map(r => h("span", tile(r), ROLES[r] || r)), m.edges.length > 0 && h("span", h("i.dash"), "an arrow points at what is used"), m.edges.some(e => e.conf === 0) && h("span", h("i.dash.guess"), "a guess"), h("span.gap"), (m.frames || []).length > 0 && h("span", "A frame is a folder drawn open, with its files inside."), h("span", m.level === "folder" ? "Click a folder or a frame's name to go in, a file to read it." : "Click a function to read it."));
   }
 
   strip(list, m) {

@@ -11,6 +11,7 @@ from .explain import Explainer, first_sentence
 from .tour import file_roles, is_test
 
 MAX_BOXES = 34
+OPEN_TO = 30                                                 # a map level opens folders in place until it has about this many boxes
 
 
 def roles_of(project):
@@ -55,6 +56,7 @@ def zoom(project, folder: str, tests: bool = False, first: bool = False) -> dict
         else:
             break
     cut = len(folder) + 1 if folder else 0
+    opened = set()                                           # folders drawn open, as a frame around their own boxes
 
     def box(p):
         if folder and not p.startswith(folder + "/"):
@@ -63,11 +65,30 @@ def zoom(project, folder: str, tests: bool = False, first: bool = False) -> dict
             while i < len(mine) and i < len(top) - 1 and top[i] == mine[i]:
                 i += 1
             return "../" + "/".join(top[:i + 1])
-        rest = p[cut:]
-        return (folder + "/" if folder else "") + rest.split("/")[0]
-    groups = defaultdict(list)
-    for p in files:
-        groups[box(p)].append(p)
+        parts, at = p[cut:].split("/"), folder
+        for i, seg in enumerate(parts):
+            at = (at + "/" if at else "") + seg
+            if at not in opened or i == len(parts) - 1:
+                return at
+        return at
+
+    def grouped():
+        out = defaultdict(list)
+        for p in files:
+            out[box(p)].append(p)
+        return out
+    groups = grouped()
+    tried = set()
+    while True:                                              # a map of four folders says little: open the biggest ones in place
+        shut = sorted((g for g in groups if g not in project.facts and g not in tried), key=lambda g: -len(groups[g]))
+        if not shut:
+            break
+        g = shut[0]
+        tried.add(g)
+        inner = {p[len(g) + 1:].split("/")[0] for p in groups[g]}
+        if len(groups) - 1 + len(inner) <= OPEN_TO:
+            opened.add(g)
+            groups = grouped()
     edges, names, outside = Counter(), defaultdict(Counter), Counter()
     inside = set(files)
     for (a, b), c in file_edges(project).items():
@@ -89,16 +110,29 @@ def zoom(project, folder: str, tests: bool = False, first: bool = False) -> dict
     near = [z for z, _ in outside.most_common(7)]
     ids = set(keep) | set(near)
     nodes = []
+
+    def frame(g):                                            # the open folder a box is drawn inside, if any
+        up = posixpath.dirname(g)
+        return up if up in opened else None
+
+    def short_name(g):
+        up = frame(g)
+        return g[len(up) + 1:] if up else g[cut:]
     for g in keep:
         ps = groups[g]
         single = g in project.facts
         r = Counter(roles[p] for p in ps)
-        nodes.append({"id": g, "name": g[cut:], "kind": "file" if single else "folder", "role": r.most_common(1)[0][0], "roles": dict(r), "files": len(ps), "lines": sum(project.facts[p].loc for p in ps),
-                      "about": about_file(project, g) if single else about_folder(project, g, ps)})
+        nodes.append({"id": g, "name": short_name(g), "kind": "file" if single else "folder", "role": r.most_common(1)[0][0], "roles": dict(r), "files": len(ps), "lines": sum(project.facts[p].loc for p in ps),
+                      "about": about_file(project, g) if single else about_folder(project, g, ps), "group": frame(g) and "in:" + frame(g)})
+    frames = []
+    for f in sorted(opened):
+        ps = [p for p in files if p.startswith(f + "/")]
+        frames.append({"id": "in:" + f, "path": f, "name": short_name(f), "parent": frame(f) and "in:" + frame(f), "files": len(ps),
+                       "lines": sum(project.facts[p].loc for p in ps), "about": about_folder(project, f, ps)})
     for z in near:
         p = z[3:]
         nodes.append({"id": z, "name": p, "kind": "outside", "role": roles.get(p, "logic"), "files": 1 if p in project.facts else sum(1 for q in project.facts if q.startswith(p + "/")), "lines": 0, "about": ""})
-    return {"level": "folder", "folder": folder, "nodes": nodes, "hidden": sorted(hidden),
+    return {"level": "folder", "folder": folder, "nodes": nodes, "hidden": sorted(hidden), "frames": frames,
             "edges": [{"from": x, "to": y, "n": n, "names": [k for k, _ in names[(x, y)].most_common(8)], "more": max(0, len(names[(x, y)]) - 8)} for (x, y), n in edges.items() if x in ids and y in ids]}
 
 
@@ -128,6 +162,9 @@ def zoom_file(project, path) -> dict:
     roles = roles_of(project)
     f = project.facts[path]
     top = [s for s in f.symbols if s.kind != "module" and not s.anonymous and not s.parent and not s.cls and (s.kind != "variable" or lk.inc.get(s.id))]
+    if not top:                                               # the whole file inside one nameless function, `(() => { ... })()`: show what is in it
+        wraps = {s.id for s in f.symbols if s.anonymous and not s.parent and s.kind != "module"}
+        top = [s for s in f.symbols if s.parent in wraps and not s.anonymous and not s.cls and s.kind != "variable"] if len(wraps) == 1 else []
     if len(top) == 1 and top[0].id in lk.classes:             # a file that is one class: show its methods
         top = [s for s in f.symbols if s.cls == top[0].id and s.kind == "method"] or top
     mine = {s.id for s in top}
@@ -236,7 +273,13 @@ def neighbours(project, sid, up=2, down=2, limit=44) -> dict:
     return {"root": sid, "nodes": out, "edges": list(edges.values()), "libraries": libs[:30]}
 
 
-def signature(s, lang) -> str:
+def signature(s, lang, doc=None) -> str:
+    def written(span):                           # a default value as the code writes it
+        if not isinstance(span, (tuple, list)) or doc is None or not span[0] or span[2] > len(doc.lines):
+            return "…"
+        ls = doc.lines[span[0] - 1:span[2]]
+        t = " ".join((ls[0][span[1]:span[3]] if len(ls) == 1 else " ".join([ls[0][span[1]:], *ls[1:-1], ls[-1][:span[3]]])).split())
+        return t if len(t) <= 30 else t[:29] + "…"
     if lang in ("go", "rust"):                   # as it is written there
         ps = [p[0] if lang == "rust" and p[3] == "self" else f"{p[0]} {p[1]}".strip() if lang == "go" else f"{p[0]}: {p[1]}" if p[1] else p[0] for p in s.params if lang == "rust" or p[3] != "self"]
         return f"({', '.join(ps)})" + (f" {'-> ' if lang == 'rust' else ''}{s.returns}" if s.returns else "")
@@ -244,7 +287,7 @@ def signature(s, lang) -> str:
     for p in s.params:
         n, t, d, k = (list(p) + ["", None, ""])[:4]
         star = {"star": "*", "kwstar": "**", "rest": "..."}.get(k, "")
-        ps.append(f"{star}{n}" + (f": {t}" if t else "") + (f" = {d}" if d else ""))
+        ps.append(f"{star}{n}" + (f": {t}" if t else "") + (f" = {written(d)}" if d else ""))
     return f"({', '.join(ps)})" + (f" -> {s.returns}" if s.returns else "")
 
 
@@ -293,7 +336,7 @@ def about_symbol(project, sid) -> dict | None:
                 x["name"] = posixpath.basename(o.path)
             out.append(x)
         return out
-    out = {**short(project, s), "doc": plain_doc(s.doc)[:3000], "say": say, "signature": signature(s, s.lang) if s.kind in ("function", "method", "component", "hook") else "", "async": s.is_async, "decorators": s.decorators[:6], "lines": s.span[2] - s.span[0] + 1, "hash": s.hash,
+    out = {**short(project, s), "doc": plain_doc(s.doc)[:3000], "say": say, "signature": signature(s, s.lang, d) if s.kind in ("function", "method", "component", "hook") else "", "async": s.is_async, "decorators": s.decorators[:6], "lines": s.span[2] - s.span[0] + 1, "hash": s.hash,
            "params": [{"name": p[0], "type": p[1] if len(p) > 1 else ""} for p in s.params], "returns": s.returns, "callers": side(lk.inc, lambda e: e.src)[:80], "callees": side(lk.out, lambda e: e.dst)[:80], "libraries": sorted(lk.external.get(sid, ()))[:30],
            "concepts": concepts, "routes": [{"id": i, "method": r.method, "path": r.path} for i, r in enumerate(project.web.routes) if r.handler == sid], "owner": short(project, lk.symbols[s.cls]) if s.cls in lk.symbols else None}
     c = lk.classes.get(sid)

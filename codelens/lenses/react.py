@@ -92,7 +92,10 @@ class React(Browser):
         if op == "instanceof":
             if isinstance(a, Obj) and isinstance(b, Cls):
                 return a.cls == b.sid
-            return isinstance(a, Obj) and isinstance(b, Ext) and a.tag == b.name.split(".")[-1].lower()
+            if isinstance(a, Obj) and isinstance(b, Ext) and a.tag == b.name.split(".")[-1].lower():
+                return True
+            dom = super().binary_hook(op, a, b, node, env)      # `k instanceof Node`: an element made with createElement is one
+            return dom if dom is not MISSING else False
         return MISSING
 
     def items(self, v, keys=False):

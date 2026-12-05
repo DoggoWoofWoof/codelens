@@ -145,8 +145,23 @@ class NamePass:
         self._refs_seen: set = set()
         self._inner: dict = {}
         self._by_sid: dict = {}
+        self._later: Optional[list] = None   # function bodies waiting for the code around them to be read
 
     # -------------------------------------------------------------- utilities
+
+    def later(self, work):
+        """A function body runs when it is called, after the code around it has defined every name, so it is read then:
+        a call to a function written further down the file still finds it."""
+        if self._later is None:
+            work()
+        else:
+            self._later.append(work)
+
+    def settle(self, saved):
+        """Read the bodies the scope just finished put off, then go back to the scope around it."""
+        while self._later:
+            self._later.pop(0)()
+        self._later = saved
 
     def bind(self, env, name, kind, span=None, ref=None):
         b = env.names.get(name)
@@ -419,8 +434,10 @@ class NamePass:
             if isinstance(s, ir.Import):
                 self._import(s, env)
         self.declare(self.file.body, env)
+        saved, self._later = self._later, []
         for s in sorted(self.file.body, key=lambda s: not isinstance(s, ir.Class)) if self.seq else self.file.body:
             self.stmt(s, env)
+        self.settle(saved)
         for name, b in env.names.items():
             if b.kind != "external":
                 self.facts.top[name] = b.ref
@@ -752,7 +769,7 @@ class NamePass:
                               anonymous=anonymous)
         if fn.owner and not cls:
             self.facts.loose.append((sym.id, fn.owner))
-        sym.params = [(p.name, p.type, p.default is not None, p.kind) for p in fn.params]
+        sym.params = [(p.name, p.type, p.default.span if p.default is not None else None, p.kind) for p in fn.params]   # where the default is written
         sym.decorators = [ir.dotted(d.fn if isinstance(d, ir.Call) else d) for d in fn.decorators]
         fn.sid = sym.id
         if fn.returns:
@@ -770,7 +787,7 @@ class NamePass:
             self.expr(d, env)
         outer = env.parent if env.kind == "class" and self.py else env
         fenv = Env(outer, "function", sym.id, cls=cls if cls in self.facts.classes else env.cls)
-        self.body(fn, fenv, env)
+        self.later(lambda: self.body(fn, fenv, env))
         return sym
 
     def body(self, fn, fenv, outer):
@@ -788,8 +805,10 @@ class NamePass:
                 if isinstance(x, ir.DefaultPat):
                     self.expr(x.default, outer)
         self.declare(fn.body, fenv)
+        saved, self._later = self._later, []
         for s in fn.body:
             self.stmt(s, fenv)
+        self.settle(saved)
 
     def klass(self, c, env):
         sym = self.new_symbol(c, c.name, c.kind, env, doc=c.doc)

@@ -496,6 +496,21 @@ class Browser(Interp):
             return o.fields["*call"](args, kw, node, env)
         return Sym("result") if o.tag != "quiet" else None
 
+    DOM_TYPE = re.compile(r"^(Node|Element|HTML\w*Element|SVG\w*Element|Text|CharacterData|DocumentFragment|EventTarget)$")
+
+    def binary_hook(self, op, a, b, node, env):
+        """`x instanceof Node` and its kin: known whenever x is known, so `k instanceof Node ? k : String(k)` keeps an element."""
+        if op != "instanceof" or isinstance(a, Sym):
+            return MISSING
+        t = self.label(b)
+        if self.DOM_TYPE.match(t):
+            return isinstance(a, N) and (a.tag == "#") == (t in ("Text", "CharacterData")) or isinstance(a, N) and t in ("Node", "EventTarget")
+        if t == "Array":
+            return isinstance(a, list)
+        if t in ("String", "Number", "Boolean"):
+            return False                                     # a plain value is not a wrapper object
+        return MISSING
+
     def attr_hook(self, o, name, node, env):
         if isinstance(o, N):
             return self.dom_get(o, name, node, env)

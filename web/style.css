@@ -180,7 +180,7 @@ input[type="checkbox"] { accent-color: var(--ink); width: 15px; height: 15px; ma
 .graph .lab.mono { font-size: 11px; }
 .graph .lit .e { stroke: var(--ink); } .graph .lit .tip { fill: var(--ink); }
 .graph .lab.lit { color: var(--ink); background: var(--mark); z-index: 3; }
-.graph .dim { opacity: .28; }
+.graph .dim { opacity: .28; } .graph .packed .lines g:not(.lit) { opacity: .4; } .graph .packed .lines g.dim { opacity: .12; }
 .node { position: absolute; background: var(--paper); border: 1px solid var(--edge); border-radius: 4px; text-align: left; display: block; transition: opacity .12s; }
 button.node, .node[tabindex] { cursor: pointer; } .node:hover { border-color: var(--ink); }
 .node.here { border-color: var(--mark-edge); box-shadow: 0 0 0 3px var(--mark); } .node.near { background: var(--mark-soft); }
@@ -376,7 +376,7 @@ ol.order { list-style: none; margin: 10px 0 0; padding: 0; }
 .cmds ul { list-style: none; margin: 0; padding: 0; } .cmd { padding: 8px 0; border-bottom: 1px solid var(--line); }
 .cmd-said { max-width: 72ch; margin: 2px 0; }
 .cmd-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 4px 0; min-width: 0; }
-.cmd-line code { display: block; max-width: 100%; overflow-x: auto; white-space: pre; padding: 5px 9px; border-radius: 4px; background: var(--paper); border: 1px solid var(--line); font: 12.5px var(--mono); }
+.cmd-line > code { display: block; max-width: 100%; overflow-x: auto; white-space: pre; padding: 5px 9px; border-radius: 4px; background: var(--paper); border: 1px solid var(--line); font: 12.5px var(--mono); }
 .o-when { display: flex; gap: 6px; align-items: baseline; margin-top: 6px; max-width: 72ch; } .o-when svg { flex: 0 0 auto; color: var(--mark); position: relative; top: 1px; }
 .o-run { margin-top: 8px; }
 .o-opts { margin-top: 8px; } .o-opts p { margin: 4px 0; max-width: 72ch; }
