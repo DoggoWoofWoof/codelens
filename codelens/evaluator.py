@@ -147,7 +147,7 @@ class Interp:
         self.depth = 0
         self.globals: dict = {}             # (path, name) -> value
         self.assumptions: dict = {}         # (path, line, col) -> {text, value}
-        self.asked = 0                      # how many unknown conditions were decided so far
+        self.decided = 0                    # how many unknown conditions were decided so far (not `asked`: a lens has that)
         self.flips: dict = {}               # the same keys, as chosen by the user
 
     # ------------------------------------------------------------------- hooks
@@ -196,7 +196,7 @@ class Interp:
         if node is None or env is None:
             return bool(guess)
         key = (env.path, node.span[0], node.span[1])
-        self.asked += 1
+        self.decided += 1
         if key in self.flips:
             value = self.flips[key]
         else:
@@ -434,9 +434,9 @@ class Interp:
         self.run(s.init, env)
         for n in range(100_000):
             if not (s.kind == "dowhile" and n == 0) and s.test is not None:
-                asked = self.asked
+                decided = self.decided
                 v = self.eval(s.test, env)
-                if n >= 1 and (isinstance(v, Sym) or self.asked != asked) or not self.truthy(v, s.test, env):
+                if n >= 1 and (isinstance(v, Sym) or self.decided != decided) or not self.truthy(v, s.test, env):
                     break                               # an unknown condition: go round once
             try:
                 self.iteration(s, env)

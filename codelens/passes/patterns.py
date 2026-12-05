@@ -424,7 +424,9 @@ idea("wire_protocol", "Reading requests off the wire",
      "once a whole request is there. Redis's protocol says up front how many parts follow (`*3`) and how long each is (`$5`).",
      "Length prefixes mean the parser never has to guess where a value ends, so values may hold any bytes, newlines "
      "included, and a half-arrived request simply waits for more.",
-     [["fn:processmultibulkbuffer fn:processinlinebuffer fn:*multibulk* fn:*parse*request* fn:*readquery*"]])
+     [["fn:processmultibulkbuffer fn:processinlinebuffer fn:*multibulk* fn:*readquery*"]],
+     [["fn:*parse*request*"], ["call:*recv* call:*socket* attr:*socket* name:*socket* name:conn attr:conn param:conn "
+                                 "call:*read_exact* name:*buffer* attr:*buffer* param:*buffer* attr:querybuf"]])
 idea("command_table", "A table of commands",
      "Every command name maps to the function that runs it, together with facts about it: how many arguments it takes, "
      "whether it writes.",
@@ -472,7 +474,8 @@ idea("filter_score", "Placing work: filter, then score",
      "a score and pick the best one.",
      "Hard rules and preferences stay apart, so a new rule is one more filter or one more scorer instead of a change to the "
      "whole decision.",
-     [["fn:*filter* fn:*fit*"], ["fn:*score* fn:*prioritize*"], ["fn:*selecthost* fn:*select_host* fn:*bind*"]],
+     [["fn:*filterplugin* fn:*filter_plugin* fn:*findnodesthatfit* fn:*find_nodes_that_fit* fn:*feasible*"],
+      ["fn:*scoreplugin* fn:*score_plugin* fn:*prioritize*"], ["fn:*selecthost* fn:*select_host* fn:*bindplugin* fn:*bind_plugin*"]],
      wide=True, langs=SYSTEMS + ("python",))
 idea("watch", "Watching for changes",
      "Instead of asking again and again whether something changed, a client opens a watch, and the server sends it each "
@@ -550,7 +553,7 @@ idea("mvcc", "Many versions at once (MVCC)",
      "transaction reads the newest version that was committed when it began.",
      "Readers never wait for writers and writers never wait for readers, and each transaction sees one consistent snapshot "
      "even while others change the data.",
-     [["fn:*visible* name:*visible*"], ["name:*version* attr:*version* name:txid attr:txid"], ["name:*txn* attr:*txn* name:*snapshot* attr:*snapshot* attr:active name:active"]],
+     [["fn:*visible*"], ["name:*version* attr:*version* name:txid attr:txid"], ["name:*txn* attr:*txn* attr:active name:active"]],
      [["attr:generations"], ["fn:*compact*"], ["attr:revs name:atrev attr:modified"]], after=("transactions",))
 idea("btree", "A B-tree",
      "Keys are kept sorted in pages that each hold many keys. Inner pages hold keys that say which child to go down to; "
@@ -597,7 +600,9 @@ idea("prepare_execute", "First understand the statement, then run it",
      "A command is first turned into a small structure (which statement, which values), and only then executed.",
      "Mistakes in the command are caught before anything changes, and the code that executes works on clean data instead "
      "of text.",
-     [["fn:prepare_* fn:*_prepare* fn:prepare"], ["fn:execute_* fn:*_execute* fn:execute"]], wide=True)
+     [["fn:prepare_* fn:*_prepare* fn:prepare"], ["fn:execute_* fn:*_execute* fn:execute"],
+      ["cname:*statement* cname:*stmt* name:*statement* attr:*statement* param:*statement* name:stmt attr:stmt param:stmt "
+       "name:sql attr:sql param:sql fn:*statement*"]], wide=True)
 idea("sql_pipeline", "From SQL text to rows: parse, plan, execute",
      "A query passes through stages: the parser turns the text into a tree, the planner decides how to get the rows "
      "(which index, which join order), and the executor walks the plan and produces them.",
@@ -636,7 +641,7 @@ idea("write_buffer", "Holding writes back and saving them in batches",
      "closed, is everything written out at once.",
      "Each save is slow because it rewrites the file, so batching makes many writes cost one save. The price is that a "
      "crash loses what was not flushed yet, which is why closing always flushes.",
-     [["fn:flush method:flush call:flush"], ["aug+=:*count*", "aug+=:*modified*", "aug+=:*dirty*", "set:*dirty*"]], wide=True)
+     [["fn:flush method:flush fn:*_flush fn:flush_*"], ["aug+=:*count*", "aug+=:*modified*", "aug+=:*dirty*", "set:*dirty*"]], wide=True)
 idea("json_file_db", "The whole database as one JSON file",
      "Reading loads the entire file with one `json.load`; writing turns everything back into text, writes it from the "
      "top, and cuts off whatever is left of the old text.",
@@ -661,7 +666,10 @@ idea("lexer", "A lexer: characters into words",
      "Characters are read one by one and grouped into tokens: a keyword, a number, a name, a symbol.",
      "The parser can then think in words instead of characters; skipping spaces and reading a quoted string are handled "
      "once, here.",
-     [["cname:lexer cname:*lexer cname:*tokenizer fn:*lex* fn:*tokenize* fn:*next_token*"], ["name:*token* cname:token attr:tokens"]], wide=True)
+     [["cname:lexer cname:*lexer cname:*tokenizer fn:*lex* fn:*tokenize* fn:*next_token*"], ["name:*token* cname:token attr:tokens"],
+      ["fn:*peek* call:*peek* fn:*advance* call:*advance* fn:*next_char* fn:*read_char* call:*read_char* fn:next_if* call:*next_if* "
+       "attr:current_char attr:cur_char attr:curr_char call:*is_ascii_digit call:*is_alphabetic call:unicode.isdigit call:unicode.isletter"]],
+     [["cname:lexer cname:*lexer cname:*tokenizer fn:*lex* fn:*tokenize*"], ["attr:lastgroup"]], wide=True)
 idea("recursive_descent", "A recursive-descent parser",
      "One function per rule of the grammar (`parse_statement`, `parse_expression`, ...), each calling the others for the "
      "parts inside it.",
@@ -915,8 +923,7 @@ def fn_tokens(fn, selfs=("self", "this")) -> set:
                     call = (next((s for s in (v.left, v.right) if isinstance(s, ir.Call)), None)
                             if op == "=" and isinstance(v, ir.Binary) and v.op == "+" and any(isinstance(s, ir.Name) and s.id == tg.id for s in (v.left, v.right))
                             else v if op == "+=" and isinstance(v, ir.Call) else None)
-                    if call is not None and _leaf(call.fn) not in ("len", "sum", "min", "max", "int", "float", "abs", "round") \
-                            and any(isinstance(m, ir.Name) and m.id == tg.id for a in call.args for m in ir.walk(a)):
+                    if call is not None and _leaf(call.fn) not in COUNTS and any(_feeds(a, tg.id) for a in call.args):
                         add("residual")
         elif t is ir.Loop:
             add("loop")
@@ -975,6 +982,19 @@ def _recursion(f, selfs, add):
 
 # a string naming two or more signs ("fn:*evict* attr:maxmemory") lists signs, as this file does; it does not use them
 SIGNS = re.compile(r"(?:^|[\s\[\"'])(?:fn|param|deco|call|kw|attr|name|str|char|num|op|cname|field|base|method|dunder|ext|lang):[*\w/.]")
+
+# calls that only measure or gather a value: `pool += list(choice(rest, len(pool)))` is not a layer fed its own input
+COUNTS = {"len", "sum", "min", "max", "int", "float", "abs", "round", "range", "enumerate", "zip", "list", "tuple", "set", "dict",
+          "sorted", "str", "repr", "format", "print", "isinstance", "hash", "id", "bool"}
+
+
+def _feeds(e, name) -> bool:
+    """Whether the variable `name` goes into `e` as a value, not only through `len(name)` and the like."""
+    if isinstance(e, ir.Name):
+        return e.id == name
+    if isinstance(e, ir.Call) and _leaf(e.fn) in COUNTS:
+        return False
+    return any(_feeds(k, name) for k in ir.children(e))
 
 class Spotter:
     """Finds the ideas in a repository's parts. One per walk: it remembers the tokens of every symbol it has read."""

@@ -82,11 +82,7 @@ def last_line(s: str) -> str:
 
 def list_files(root: Path) -> tuple[list, dict]:
     """The files of a folder. Uses git's view when there is one (so .gitignore counts), a plain walk otherwise."""
-    names = None
-    if (root / ".git").exists():
-        r = git("ls-files", "-co", "--exclude-standard", "-z", cwd=root, timeout=60)
-        if r.returncode == 0:
-            names = [n for n in r.stdout.split("\0") if n]
+    names = git_names(root) if (root / ".git").exists() else None
     if names is None:
         names = []
         for d, dirs, files in os.walk(root):
@@ -104,6 +100,33 @@ def list_files(root: Path) -> tuple[list, dict]:
             return None
         return st.st_size if stat.S_ISREG(st.st_mode) else None
     return choose(names, size)
+
+
+def git_names(root: Path, depth: int = 0) -> list | None:
+    """The files git sees in `root`. A repository kept inside it shows up in git's list only as its folder (`app/`), so
+    its own files are listed from it, a few levels deep at most. An inner repository the outer one ignores is usually
+    someone else's code kept beside it (cloned baselines, a paper template), so it stays out, unless the outer folder has
+    almost no code of its own: then it is a wrapper around the inner one (docs and designs around `app/`)."""
+    r = git("ls-files", "-co", "--exclude-standard", "-z", cwd=root, timeout=60)
+    if r.returncode != 0:
+        return None
+    names = [x for x in r.stdout.split("\0") if x]
+    if depth < 3 and sum(1 for x in names if ext_of(x) in FRONTENDS) < 5:
+        ign = git("ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z", cwd=root, timeout=60)
+        names += [x for x in ign.stdout.split("\0") if x.endswith("/") and x.strip("/").rsplit("/", 1)[-1] not in SKIP_DIRS] \
+            if ign.returncode == 0 else []
+    out = []
+    for n in names:
+        bare = n.rstrip("/")
+        last = bare.rsplit("/", 1)[-1]
+        if depth < 3 and (n.endswith("/") or "." not in last) and (root / bare / ".git").exists():
+            inner = git_names(root / bare, depth + 1)
+            if inner is not None:
+                out += [f"{bare}/{m}" for m in inner]
+                continue
+        if not n.endswith("/"):
+            out.append(n)
+    return out
 
 
 def choose(names, size) -> tuple[list, dict]:
