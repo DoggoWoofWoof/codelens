@@ -81,28 +81,59 @@ export class FunctionView {
   gist() {
     const s = this.s, cx = this.cx, path = s.path;
     into(this.main, async mine => {
-      const g = await cx.p.get("gist", { sid: this.sid });
+      const [g, c] = await Promise.all([cx.p.get("gist", { sid: this.sid }), cx.p.get("context", { sid: this.sid }).catch(() => ({}))]);
       if (!mine()) return;
       if (!g.moves) return notice("Nothing to sum up here", "This one only describes something. The code on the right is all there is.");
-      const line = (x, n) => points(h("button.mv", { type: "button", onclick: () => x.span && cx.show(path, x.span) }, n != null && h("span.n", String(n)), h("span", prose(x.text))), path, x.span);
-      const moves = h("ol.moves", g.moves.map((m, i) => h("li", line(m, i + 1), m.sub && h("ul.sub", m.sub.map(x => h("li", line(x)))))));
+      const at = (p, sp) => () => sp && cx.show(p, sp);
+      // what the author wrote next to the code: shown as theirs, with the line it came from
+      const note = (n, p = path) => points(h("button.note." + n.kind, { type: "button", onclick: at(p, [n.line, 0, n.line, 999]), title: `Comment on line ${n.line}` },
+        h("b", n.say === "Note" ? "The author: " : n.say + ", says the author: "), h("span", n.text)), p, [n.line, 0, n.line, 999]);
+      const line = (x, n) => [points(h("button.mv", { type: "button", onclick: at(path, x.span) }, n != null && h("span.n", String(n)), h("span", prose(x.text))), path, x.span),
+        x.notes?.length > 0 && h("div.notes", x.notes.map(k => note(k)))];
+      const list = (ms, top) => h(top ? "ol.moves" : "ul.sub", ms.map((m, i) => h("li", line(m, top ? i + 1 : null), m.sub && list(m.sub, false))));
       const row = (name, why, act, sp, p = path) => h("li", points(h("button.row", { type: "button", onclick: act }, icon("next", 11), h("b", name), h("span.where"), why && h("span.why", prose(why))), p, sp));
-      const fact = (title, list, draw, empty) => h("div", h("h3", title, " ", h("span", list.length || "")), list.length ? h("ul.rows", list.map(draw)) : empty && h("p.soft.small", empty));
-      const plain = x => row("", x.text, () => x.span && cx.show(path, x.span), x.span);
-      const callers = s.callers.filter(c => c.kind !== "module" || c.how === "call");
+      const fact = (title, items, draw, empty) => h("div", h("h3", title, " ", h("span", items.length || "")), items.length ? h("ul.rows", items.map(draw)) : empty && h("p.soft.small", empty));
+      const plain = x => row("", x.text, at(path, x.span), x.span);
+      const go = x => x.sid ? () => this.into(x.sid) : at(x.path, x.span);
+
+      // why it is needed: how the program gets here, and what every caller does with it
+      const why = c.why && h("section.why-needed", h("h3", "Why it is needed"), h("p", prose(c.why)),
+        c.road?.length > 1 && h("div.road", h("span.soft.small", "How the program gets here: "), c.road.map((r, i) => [i ? h("span.arrow", "→") : null,
+          points(h("button.chip" + (i === c.road.length - 1 ? ".here" : ""), { type: "button", onclick: go(r), title: r.say || r.path }, r.name), r.path, r.span)])),
+        c.used?.length > 0 && [h("p.soft.small", c.used.length === 1 ? "The place that uses it:" : `The ${c.used.length} places that use it, and what each does with it:`),
+          h("ul.used", c.used.map(u => h("li", points(h("button.use", { type: "button", onclick: at(u.path, u.span) }, h("b", prose(u.where)), h("span", prose(u.text))), u.path, u.span),
+            u.notes?.length > 0 && h("div.notes", u.notes.map(k => note(k, u.path))))))],
+        c.kept?.runs?.length > 0 && h("div.road", h("span.soft.small", "Run later by: "), c.kept.runs.map(r => h("button.chip", { type: "button", onclick: go(r) }, r.name))),
+        c.starts?.length > 0 && c.road?.length > 1 && h("p.soft.small", "It is reached from ", c.starts.map((x, i) => [i ? ", " : "", h("b", x.name), ` (${x.why})`]), "."),
+        c.tests?.length > 0 && h("p.soft.small", "Tests that check it: ", c.tests.map((x, i) => [i ? ", " : "", h("code", x)]), "."));
+
+      // every input: where callers get it from, and what this function does with it
+      const inputs = c.inputs?.length > 0 && h("section", h("h3", "Its inputs"), h("ul.inputs", c.inputs.map(i => h("li",
+        h("div.in-head", h("code", i.name), i.type && h("span.soft", " : " + i.type), i.default && h("span.soft", ` (if not given: ${i.default})`)),
+        i.used.length > 0 && h("p", h("span.soft", "Here: "), i.used.map((u, k) => [k ? "; " : "", u.span ? points(h("a.inl", { href: "#", onclick: e => { e.preventDefault(); cx.show(path, u.span); } }, prose(u.text)), path, u.span) : prose(u.text)])),
+        i.from.length > 0 && h("div.from", h("span.soft", "Callers pass: "), h("ul", i.from.map(f => h("li", points(h("button.use", { type: "button", onclick: at(f.path, f.span) }, h("b", f.caller), h("code", f.text), f.origin && h("span", prose("— " + f.origin))), f.path, f.span)))))))));
+
+      // data it shares with other functions: the quiet connections
+      const shared = c.shared?.length > 0 && h("section", h("h3", "Data it shares with other functions"),
+        h("p.soft.small", "Functions are tied together by what they call, and just as much by the data they keep in common."),
+        h("ul.shared", c.shared.map(x => h("li", h("p", prose(`It ${x.here}: ${x.what}.`)),
+          x.writers.length > 0 && h("div.road", h("span.soft.small", "Also set by: "), x.writers.map(w => h("button.chip", { type: "button", onclick: go(w), title: w.say || "" }, w.name))),
+          x.readers.length > 0 && h("div.road", h("span.soft.small", "Read by: "), x.readers.map(w => h("button.chip", { type: "button", onclick: go(w), title: w.say || "" }, w.name)))))));
+
       fill(this.main, h("div.scroll.gist",
-        h("section", h("h3", "What it does, in order"), moves,
+        why,
+        h("section", h("h3", "What it does, in order"), list(g.moves, true),
+          g.notes?.length > 0 && h("div.more-notes", h("p.soft.small", "More comments the author left in this function:"), h("div.notes", g.notes.map(k => note(k)))),
           h("p.soft.small", "Click a step to see its code on the right. The ", h("b", "Steps"), " tab draws all of them as a flowchart you can walk through.")),
+        inputs, shared,
         h("div.lists",
-          fact("It needs", g.needs, p => h("li", h("span.row", icon("next", 11), h("b", p.name), h("span.where", p.type || ""))), "Nothing: it is called without inputs."),
           g.reads.length > 0 && fact("It looks at", g.reads, r => h("li", h("span.row", icon("eye", 11), h("b", "this." + r), h("span.where")))),
           fact("It changes", g.changes, plain, "Nothing outside itself. It only works things out."),
           fact("It gives back", g.gives, plain, s.kind === "component" ? "" : "Nothing. It is used for what it does, not for an answer."),
           g.fails.length > 0 && fact("It can stop with an error", g.fails, plain),
           g.outside.length > 0 && fact("Outside the program, it", g.outside, o => h("li", h("span.row", icon("outside", 11), h("b", o.text), h("span.where", clip(o.with.join(", "), 40))))),
-          fact("It relies on", g.uses, u => row(u.name, u.say || (u.makes ? "" : "One of this repository's functions."), () => this.into(u.sid), u.span, u.path), "None of this repository's other functions: only the language and its libraries."),
-          fact("It is used by", callers.slice(0, 12), c => row(c.name, c.path === path ? `line ${c.use.span[0]}` : `${base(c.path)}, line ${c.use.span[0]}`, () => cx.show(c.use.path, c.use.span), c.use.span, c.use.path), "Nothing in this repository calls it directly. A framework, a person or a test may start it."))));
-    }, "Summing it up…");
+          fact("It relies on", g.uses, u => row(u.name, u.say || (u.makes ? "" : "One of this repository's functions."), () => this.into(u.sid), u.span, u.path), "None of this repository's other functions: only the language and its libraries."))));
+    }, "Reading it, and where it is used…");
   }
 
   // --------------------------------------------------------------------------- steps

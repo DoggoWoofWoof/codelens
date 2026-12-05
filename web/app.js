@@ -6,6 +6,7 @@ import { Tree } from "./blocks/tree.js";
 import { Reader } from "./blocks/code.js";
 import { Search } from "./blocks/search.js";
 import { StartView, guide } from "./blocks/start.js";
+import { OrderView } from "./blocks/order.js";
 import { MapView } from "./blocks/map.js";
 import { FunctionView } from "./blocks/func.js";
 import { TraceView } from "./blocks/trace.js";
@@ -15,6 +16,7 @@ import { ModelsView } from "./blocks/models.js";
 
 const VIEWS = {
   start: ["Start here", StartView],
+  order: ["In order", OrderView],
   map: ["Map", MapView],
   function: ["Function", FunctionView],
   variable: ["Variable", TraceView],
@@ -122,7 +124,7 @@ class Desk {
     Promise.resolve(this.views[key].show(now)).catch(e => { console.error(e); });
     const f = now.f || this.firstFile();
     if (f && (f !== this.shownFile || now.l !== this.shownSpan)) { this.shownFile = f; this.shownSpan = now.l; this.reader.open(f, textSpan(now.l)); this.tree.select(f); }
-    document.title = `${{ function: now.s?.split("::").pop() || "Function", map: now.at?.split("/").pop() || "Map" }[key] || VIEWS[key][0]} · ${this.info.overview.name}`;
+    document.title = `${{ function: now.s?.split("::").pop() || "Function", map: now.at?.split("/").pop() || "Map", order: "Learn it in order" }[key] || VIEWS[key][0]} · ${this.info.overview.name}`;
   }
 
   firstFile() { const o = this.info.overview; return o.readme || o.entries[0]?.path || this.info.reading[0]?.path || this.info.files[0]?.[0]; }

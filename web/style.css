@@ -312,3 +312,61 @@ dialog.seek { border: 1px solid var(--edge); background: var(--paper); color: va
 .way { display: flex; flex-direction: column; gap: 6px; width: 100%; height: 100%; text-align: left; padding: 11px 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
 .way:hover, .way:focus-visible { border-color: var(--ink); } .way-top { display: flex; gap: 7px; align-items: center; } .way-top b { font-size: 14px; }
 .way-text { color: var(--soft); font-size: 12.5px; line-height: 1.5; flex: 1; } .way-text code { color: var(--ink); font-weight: 600; } .way-go { font-size: 12.5px; font-weight: 600; display: inline-flex; gap: 3px; align-items: center; }
+
+/* In short: why it is needed, the author's comments, inputs, shared data */
+.gist .why-needed > p { margin: 0 0 .6rem; line-height: 1.55; }
+.gist .road { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin: .35rem 0; }
+.gist .road .arrow { color: var(--soft); }
+.gist .chip { border: 1px solid var(--line); background: var(--page); color: var(--ink); border-radius: 999px; padding: .12rem .55rem; font: inherit; font-size: .85em; cursor: pointer; }
+.gist .chip:hover, .gist .chip:focus-visible { border-color: var(--mark); }
+.gist .chip.here { border-color: var(--mark); color: var(--mark); font-weight: 600; }
+.gist ul.used, .gist ul.inputs, .gist ul.shared, .gist .from ul { list-style: none; margin: .3rem 0 .6rem; padding: 0; display: grid; gap: .45rem; }
+.gist .use { display: block; width: 100%; text-align: left; background: none; border: 1px solid var(--line); border-radius: 8px; padding: .45rem .6rem; font: inherit; color: var(--ink); cursor: pointer; line-height: 1.5; }
+.gist .use:hover, .gist .use:focus-visible { border-color: var(--mark); }
+.gist .use b { margin-right: .4rem; }
+.gist .use code { margin-right: .35rem; }
+.gist .notes { display: grid; gap: .25rem; margin: .25rem 0 .2rem 1.9rem; }
+.gist ul.used .notes, .gist .more-notes .notes { margin-left: .6rem; }
+.gist .note { display: block; text-align: left; background: color-mix(in srgb, var(--mark) 7%, transparent); border: 0; border-left: 3px solid var(--mark); border-radius: 0 6px 6px 0; padding: .3rem .55rem; font: inherit; font-size: .9em; color: var(--ink); cursor: pointer; line-height: 1.45; }
+.gist .note b { font-weight: 600; }
+.gist .note.why { border-left-color: var(--good); }
+.gist .note.warning { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 9%, transparent); }
+.gist .note.todo { border-left-color: var(--soft); }
+.gist .note.shape { font-family: var(--mono, ui-monospace, monospace); }
+.gist .in-head { margin-bottom: .2rem; }
+.gist ul.inputs > li { border: 1px solid var(--line); border-radius: 8px; padding: .5rem .65rem; }
+.gist ul.inputs p { margin: .2rem 0; line-height: 1.5; }
+.gist a.inl { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+.gist ul.shared > li > p { margin: .1rem 0 .2rem; }
+.gist .more-notes { margin-top: .6rem; }
+
+/* Learn it in order: the program's road, with a card for each file and class it enters */
+.order-text .order-how { margin-top: 12px; max-width: 70ch; }
+.doors { display: flex; flex-wrap: wrap; gap: 6px; }
+.door { display: grid; gap: 1px; text-align: left; max-width: 300px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
+.door:hover { border-color: var(--ink); } .door[aria-pressed="true"] { border-color: var(--mark); background: var(--mark-soft); }
+.door b { font: 600 13px var(--mono); overflow-wrap: anywhere; } .door span { color: var(--soft); font-size: 12px; }
+.order-count { margin-top: 22px; }
+ol.order { list-style: none; margin: 10px 0 0; padding: 0; }
+.order li { min-width: 0; }
+.o-door { margin-top: 26px; padding-top: 14px; border-top: 2px solid var(--ink); }
+.o-door h2 { font-size: 17px; font-family: var(--mono); overflow-wrap: anywhere; } .o-door .o-no { color: var(--soft); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.o-file { margin: 18px 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--mark); border-radius: 6px; background: var(--paper); }
+.o-file > p { margin-top: 4px; max-width: 70ch; }
+.o-path { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; text-align: left; } .o-path b { font: 650 13.5px var(--mono); overflow-wrap: anywhere; }
+.o-together { margin-top: 8px; } .o-together ul { margin: 3px 0 0; padding-left: 18px; } .o-together li { margin: 2px 0; max-width: 72ch; }
+.o-step { position: relative; margin-left: calc(var(--d, 0) * 16px); padding: 9px 0 10px 12px; border-left: 2px solid var(--line); }
+.o-step > p { margin-top: 3px; max-width: 72ch; }
+.o-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.o-name { display: inline-flex; gap: 6px; align-items: baseline; text-align: left; } .o-name b { font: 650 14px var(--mono); overflow-wrap: anywhere; } .o-name:hover b { text-decoration: underline; }
+.o-kind { font-size: 11px; color: var(--soft); text-transform: uppercase; letter-spacing: .05em; }
+.o-where { color: var(--soft); font: 12px var(--mono); } .o-head .btn { margin-left: auto; min-height: 24px; padding: 1px 8px; font-size: 12px; }
+.here { margin-top: 6px; } .why-line { display: block; text-align: left; padding: 5px 9px; border-radius: 4px; background: var(--mark-soft); max-width: 72ch; }
+.why-line:hover { outline: 1px solid var(--mark); }
+.o-class { border-left-color: var(--mark); }
+.o-members ul { list-style: none; margin: 4px 0 6px; padding: 0; }
+.o-mem { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 10px; width: 100%; text-align: left; padding: 3px 4px; border-radius: 4px; }
+.o-mem:hover { background: var(--mark-soft); } .o-mem span { color: var(--soft); }
+.o-tools { margin-top: 5px; }
+.order-text button.inl { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+@media (max-width: 560px) { .o-step { margin-left: calc(var(--d, 0) * 6px); } .o-mem { grid-template-columns: minmax(0, 1fr); gap: 0; } }

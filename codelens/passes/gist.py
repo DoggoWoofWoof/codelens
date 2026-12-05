@@ -6,9 +6,12 @@ from __future__ import annotations
 import re
 
 from .. import ir
-from .explain import ACTION_METHODS, Explainer, code, first_sentence, join_and, third, words, VERBS
+from .explain import ACTION_METHODS, BOOL, COMPARE, DUNDER, YESNO, Explainer, code, first_sentence, join_and, third, words, VERBS
+from .notes import notes_of
 
-MOVES = 9                                            # more than this and the outline stops being an outline
+MOVES = 14                                           # more than this and the outline stops being an outline
+SMALL = 14                                           # a function with this many statements or fewer is told in full, nested steps too
+YESNO_NAME = re.compile(r"(is|has|can|should|was|needs)(?:_|(?=[A-Z]))(\w+)$")
 GROW = {"append", "push", "extend", "insert", "unshift", "add", "update", "setdefault", "put", "set", "appendleft", "push_back", "emplace_back", "concat"}
 SHRINK = {"pop", "shift", "remove", "discard", "clear", "delete", "popleft", "splice"}
 QUIET = re.compile(r"^(time\.(perf_counter|monotonic|time)|performance\.now|Date\.now|gc\.(collect|enable|disable)|console\.(debug|time|timeEnd)|log\.(debug|trace))$")
@@ -33,6 +36,63 @@ def is_self(e) -> bool:
     return isinstance(e, ir.Name) and e.id in ("self", "this", "cls")
 
 
+def as_said(t: str) -> str:
+    """'Print `x`' -> 'prints `x`': a step written as an order, said as what the code does. Long bits of code are cut."""
+    t = re.sub(r"`[^`]{44,}`", lambda m: m[0][:40] + "…`", t)
+    verb, _, rest = t.partition(" ")
+    v = verb.lower()
+    return (third(v) if v.isalpha() and not v.startswith("`") else v) + (" " + rest if rest else "")
+
+
+def same_call(s):
+    """The dotted name of the call a statement is made of, if it is just one call."""
+    if isinstance(s, ir.ExprStmt) and isinstance(s.x, ir.Call):
+        return ir.dotted(s.x.fn) or None
+    return None
+
+
+OPTIONS = ("add_argument", "add_option", "addOption", "option", "flag", "Flag", "add_flag")
+
+
+def size(body) -> int:
+    """How many statements, nested ones included (not those of functions defined inside)."""
+    n = 0
+    for s in body:
+        if isinstance(s, (ir.Function, ir.Class)):
+            continue
+        n += 1
+        for k in ("body", "orelse", "final"):
+            v = getattr(s, k, None)
+            if isinstance(v, list):
+                n += size(v)
+        for h in getattr(s, "handlers", None) or ():
+            n += size(h.body)
+        for c in getattr(s, "cases", None) or ():
+            n += size(c.body)
+    return n
+
+
+def boolish(e) -> bool:
+    """Is this value plainly a yes or a no?"""
+    if isinstance(e, ir.Const):
+        return isinstance(e.value, bool)
+    if isinstance(e, ir.Binary):
+        return e.op in COMPARE or e.op in ("and", "or", "&&", "||") and boolish(e.left) and boolish(e.right)
+    if isinstance(e, ir.Unary):
+        return e.op in ("not", "!")
+    if isinstance(e, ir.Call):
+        short = e.fn.name if isinstance(e.fn, ir.Attr) else ir.dotted(e.fn)
+        return short in ("isinstance", "hasattr", "callable", "any", "all", "startswith", "endswith", "includes", "has", "contains", "exists", "isfile", "isdir", "issubclass", "isdigit", "isalpha")
+    return False
+
+
+def returns_bool(sym, fn) -> bool:
+    if (sym.returns or "").strip() in BOOL:
+        return True
+    rets = [n.x for st in fn.body for n in ir.walk(st, into_functions=False) if isinstance(n, ir.Return)] if isinstance(fn, ir.Function) else []
+    return bool(rets) and all(r is not None and boolish(r) for r in rets) and any(not isinstance(r, ir.Const) for r in rets)
+
+
 class Gist:
     def __init__(self, project, detail, sym, fn, x=None):
         self.p, self.d, self.sym, self.fn = project, detail, sym, fn
@@ -44,6 +104,21 @@ class Gist:
         self.helpers: list = []
         self.loops: list = []
         self.sub = self.cases = None
+        self.whole_step = False                       # did the last move tell its inner steps too?
+        self.expand = isinstance(fn, ir.Function) and size(fn.body) <= SMALL
+        self.nv = None
+
+    def notes(self):
+        if self.nv is None:
+            self.nv = notes_of(self.p, self.d).view()
+        return self.nv
+
+    def head_end(self, s) -> int:
+        """The last line whose comments belong to this step itself, not to steps told inside it."""
+        if self.whole_step:
+            return s.span[0]
+        inner = [n.fn.span[0] for n in ir.walk(s, into_functions=False) if isinstance(n, ir.Lambda) and isinstance(n.fn.body, list) and len(n.fn.body) >= 3]
+        return max(s.span[0], min(inner)) if inner else s.span[2]
 
     # ------------------------------------------------------------------ helpers
 
@@ -230,6 +305,12 @@ class Gist:
                         add(("fills in " if isinstance(g, ir.Index) else "sets ") + w)
             elif isinstance(n, ir.Call) and isinstance(n.fn, ir.Attr) and n.fn.name in GROW and isinstance(n.fn.obj, (ir.Name, ir.Attr)):
                 add(f"adds to {self.owner_word(n.fn.obj) or code(self.x.src(n.fn.obj.span, 30))}")
+            elif isinstance(n, ir.ExprStmt) and isinstance(n.x.x if isinstance(n.x, ir.Await) else n.x, ir.Call):
+                c = n.x.x if isinstance(n.x, ir.Await) else n.x
+                if self.own_call(c) is None and not QUIET.search(ir.dotted(c.fn)):
+                    add(as_said(self.x.statement(n)))
+            elif isinstance(n, ir.Return) and isinstance(n.x, ir.Call) and self.own_call(n.x) is None and self.x.call(n.x)[1]:
+                add(as_said(self.x.statement(n)), late)
             elif isinstance(n, ir.Return):
                 add("gives back " + self.x.phrase(n.x, 2) if n.x is not None else "stops", late)
             elif isinstance(n, ir.Raise):
@@ -271,9 +352,11 @@ class Gist:
 
     def move_quiet(self, s) -> bool:
         """Would this statement get a line of its own? (move() without remembering helpers twice)"""
-        keep, sub = self.helpers[:], self.sub
+        keep, sub, whole = self.helpers[:], self.sub, self.whole_step
+        taken = set(self.notes().taken)
         ok = bool(self.move(s))
-        self.helpers[:], self.sub = keep, sub
+        self.helpers[:], self.sub, self.whole_step = keep, sub, whole
+        self.notes().taken = taken
         return ok
 
     @staticmethod
@@ -297,6 +380,8 @@ class Gist:
             return None
         if isinstance(s, ir.Assign) and s.decl == "result" or self.alias(s):
             return None
+        if isinstance(s, ir.Assign) and s.value is None and self.sym.lang in ("c", "cpp", "java", "csharp"):
+            return None                                   # `int i;`: room for a name, not a step
         if isinstance(s, ir.ExprStmt) and isinstance(s.x, ir.Call) and QUIET.search(ir.dotted(s.x.fn)):
             return None
         if isinstance(s, ir.Assign) and isinstance(s.value, ir.Call) and QUIET.search(ir.dotted(s.value.fn)):
@@ -306,9 +391,15 @@ class Gist:
             return g
         cases = self.chain(s)
         if len(cases) >= 3:
-            self.sub = [{"text": (f"If {x.condition(c)}: " if c is not None else "Otherwise: ") + self.summary(b, 2), "span": sp} for c, b, sp in cases[:10]] +                 ([{"text": f"… and {len(cases) - 10} more cases", "span": None}] if len(cases) > 10 else [])
+            self.whole_step = True
+            self.sub = [{"text": (f"If {x.condition(c)}: " if c is not None else "Otherwise: ") + self.summary(b, 2), "span": sp,
+                         "notes": self.notes().take(sp[0], b[-1].span[2] if b else sp[0], 2)} for c, b, sp in cases[:10]] +                 ([{"text": f"… and {len(cases) - 10} more cases", "span": None}] if len(cases) > 10 else [])
             self.cases = len(cases)
             return f"Picks one of {len(cases)} ways to go, by checking these in order"
+        if self.expand and isinstance(s, (ir.If, ir.Loop, ir.Try, ir.With)) and size(getattr(s, "body", [])) >= 1:
+            said = self.told_in_full(s)
+            if said:
+                return said
         if isinstance(s, ir.If):
             t = f"If {x.condition(s.test)}: {self.summary(s.body)}"
             if s.orelse:
@@ -332,6 +423,43 @@ class Gist:
             return self.summary(s.body).capitalize()
         return x.statement(s)
 
+    def helper_say(self, h) -> str:
+        sid = h.get("sid")
+        fn = self.d.functions.get(sid) if sid else None
+        sym = self.p.symbol(sid) if sid else None
+        if not isinstance(fn, ir.Function) or sym is None:
+            return ""
+        if first_sentence(sym.doc, 140):
+            return first_sentence(sym.doc, 140)
+        g = Gist(self.p, self.d, sym, fn, self.x)
+        return g.sentence()
+
+    def told_in_full(self, s) -> str:
+        """A step with its inner steps listed under it, each with its own comments."""
+        x, extra = self.x, []
+        inner = self.moves(s.body, top=False)
+        if isinstance(s, ir.If):
+            if s.orelse:
+                tail = s.orelse[-1].span[2]
+                extra.append({"text": "Otherwise: " + self.summary(s.orelse), "span": s.orelse[0].span, "notes": self.notes().take(s.orelse[0].span[0], tail, 3)})
+            head = f"If {x.condition(s.test)}, it does this:"
+        elif isinstance(s, ir.Loop):
+            head = x.statement(s).rstrip("?") + ". Each time round:"
+        elif isinstance(s, ir.Try):
+            for h in s.handlers[:2]:
+                if h.body:
+                    extra.append({"text": "If that fails: " + self.summary(h.body, 2), "span": h.span, "notes": self.notes().take(h.span[0], h.body[-1].span[2], 2)})
+            if s.final:
+                extra.append({"text": "Either way, at the end: " + self.summary(s.final, 2), "span": s.final[0].span, "notes": self.notes().take(s.final[0].span[0], s.final[-1].span[2], 2)})
+            head = "It tries this:" if extra else "It does this:"
+        else:
+            head = x.statement(s) + ". Inside:"
+        if not inner:                                     # nothing worth a line inside: say it in one line instead
+            self.sub, self.whole_step = None, False
+            return None
+        self.sub, self.cases, self.whole_step = inner + extra, None, True
+        return head
+
     def inner(self, s):
         """The body of a function handed to a call, when that body is where the work is: into(el, async () => { ... })"""
         e = s.x if isinstance(s, ir.ExprStmt) else s.value if isinstance(s, ir.Assign) else s.x if isinstance(s, ir.Return) else None
@@ -342,11 +470,34 @@ class Gist:
 
     def moves(self, body, top=True) -> list:
         out, keep, self.helpers = [], self.helpers, []
-        for s in body:
+        skip = 0
+        for i, s in enumerate(body):
+            if skip:
+                skip -= 1
+                continue
+            name = same_call(s)
+            run = 1
+            while name and i + run < len(body) and same_call(body[i + run]) == name:
+                run += 1
+            if run >= 3:                                  # the same call over and over: say it once
+                calls = [x.x for x in body[i:i + run]]
+                firsts = [self.x.phrase(c.args[0], 2) for c in calls if c.args][:6]
+                if name.split(".")[-1] in OPTIONS:
+                    t = f"Describe the {run} command-line options it takes: {join_and(firsts)}"
+                else:
+                    t = f"Run {code(name + '()')} {run} times" + (f", for {join_and(firsts)}" if firsts else "")
+                last = body[i + run - 1]
+                said = self.notes().take(s.span[0], last.span[2], 3)
+                out.append({"text": t, "span": (s.span[0], s.span[1], last.span[2], last.span[3]), **({"notes": said} if said else {})})
+                skip = run - 1
+                continue
             self.sub = self.cases = None
+            self.whole_step = False
             t = self.move(s)
             if t:
-                out.append({"text": t[:1].upper() + t[1:], "span": s.span, **({"sub": self.sub} if self.sub else {}), **({"cases": self.cases} if self.cases else {})})
+                said = self.notes().take(s.span[0], self.head_end(s), 3)
+                out.append({"text": t[:1].upper() + t[1:], "span": s.span, **({"sub": self.sub} if self.sub else {}), **({"cases": self.cases} if self.cases else {}),
+                            **({"notes": said} if said else {})})
                 if isinstance(s, ir.Loop) and s.kind == "each" and s.iter is not None and top:
                     self.loops.append(s)
         if top and len(out) <= 3:                         # the work happens inside a function it hands over: say those steps too
@@ -356,11 +507,15 @@ class Gist:
                     m["sub"] = [{"text": x["text"], "span": x["span"]} for x in self.moves(inside, False)][:MOVES]
                     m["text"] += ". When that runs, it does this:"
                     break
-        if len(out) > MOVES:                              # keep the first moves and the last one, which is often the answer
+        if len(out) > MOVES and top:                      # keep the first moves and the last one, which is often the answer
             cut = len(out) - MOVES + 1
             out = out[:MOVES - 1] + [{"text": f"… {cut} more steps (the Steps tab shows them all)", "span": None}] + out[-1:]
         if self.helpers:
-            out.insert(0, {"text": f"Defines {'a helper' if len(self.helpers) == 1 else str(len(self.helpers)) + ' helpers'} for later: {join_and([code(h['name']) for h in self.helpers[:5]])}", "span": self.helpers[0]["span"]})
+            text = f"Defines {'a helper' if len(self.helpers) == 1 else str(len(self.helpers)) + ' helpers'} for later: {join_and([code(h['name']) for h in self.helpers[:5]])}"
+            if len(self.helpers) <= 2:                    # say what each one is for
+                said = [f"{code(h['name'])} {s[:1].lower() + s[1:].rstrip('.')}" for h in self.helpers for s in [self.helper_say(h)] if s]
+                text += (". " + "; ".join(said) if said else "")
+            out.insert(0, {"text": text, "span": self.helpers[0]["span"]})
         self.helpers = keep
         return out
 
@@ -372,8 +527,10 @@ class Gist:
             return {}
         body = fn.body
         moves = self.moves(body)
+        rest = self.notes().left(fn.span[0], fn.span[2])
         return {
             "moves": moves,
+            "notes": rest,
             "needs": [{"name": p[0], "type": p[1] if len(p) > 1 else ""} for p in self.sym.params if p[0] in self.params],
             "reads": self.reads(body)[:8],
             "changes": self.changes(body)[:8],
@@ -393,11 +550,50 @@ class Gist:
         cases = next((len(c) for s in top for c in [self.chain(s)] if len(c) >= 3), 0)
         return {"changes": self.changes(body), "gives": self.gives(body), "uses": self.uses(body, light=True), "outside": self.outside(), "count": len(top), "cases": cases}
 
+    def question(self) -> str:
+        """For a function that answers yes or no: the question, in words. `free(port)` -> `port` is free"""
+        m = YESNO_NAME.match(self.sym.name)
+        who = code(self.params[0]) if self.params else "this object" if self.sym.cls else "it"
+        if m:
+            return f"{who} {YESNO[m[1]][0]} {words(m[2])}"
+        if words(self.sym.name).split(" ")[0] in VERBS:
+            return ""
+        return f"{who} is {words(self.sym.name)}"
+
+    def yes_no(self, g) -> str:
+        if not returns_bool(self.sym, self.fn):
+            return ""
+        q = self.question()
+        plain = [x for x in g["gives"] if x["short"] not in ("true", "false")]
+        no = any(x["short"] == "false" for x in g["gives"])
+        cond = plain[0]["short"][len("whether "):] if len(plain) == 1 and plain[0]["short"].startswith("whether ") else ""
+        if not cond:
+            return f"Checks whether {q}." if q else ""
+        out = f"Checks whether {q}: it says yes when {cond}" if q else f"Says yes when {cond}"
+        out += ", and no otherwise" if no else ""
+        if g["outside"]:
+            out += f" (to find out, it {join_and([o['text'] for o in g['outside'][:2]])})"
+        return out + "."
+
     def sentence(self, g=None) -> str:
         """One line for a function without a comment, built from the facts above."""
         g = g if g is not None else self.light()
         if not g:
             return ""
+        said = self.yes_no(g)
+        if said:
+            return said
+        cls = self.sym.qual.split(".")[-2] if "." in self.sym.qual else ""
+        if self.sym.name in ("__init__", "constructor") or self.sym.role == "constructor":
+            mine = [c["what"].removeprefix("this object's ") for c in g["changes"] if c["what"].startswith("this object's ")]
+            return f"Sets up a new {code(cls or self.sym.name)}" + (f": it keeps {join_and(mine[:6])}{' and more' if len(mine) > 6 else ''} on it" if mine else "") + "."
+        if self.sym.name in DUNDER and cls:
+            g2 = dict(g, changes=g["changes"])
+            rest = self.plain(g2)
+            return f"Runs when code writes {DUNDER[self.sym.name]}, with `a` a {code(cls)}" + (f": it {rest[:1].lower() + rest[1:]}" if rest else ".")
+        return self.plain(g)
+
+    def plain(self, g) -> str:
         verb, _, what = words(self.sym.name).partition(" ")
         changes, gives, uses, outside = g["changes"], g["gives"], g["uses"], g["outside"]
         bits = []
@@ -447,5 +643,10 @@ def gist(project, sid) -> dict:
         return {}
     g = Gist(project, d, sym, fn)
     out = g.to_json()
-    out["sentence"] = first_sentence(sym.doc, 260) or g.sentence(out)
+    said = first_sentence(sym.doc, 260)
+    if not said and sym.name == "main":
+        helpers = [code(u["name"]) for u in out["uses"] if not u.get("makes")][:6]
+        said = "Where the program starts." + (f" It hands the work to {join_and(helpers)}" if helpers else "") + \
+            (f"; along the way it {join_and([o['text'] for o in out['outside'][:3]])}" if out["outside"] else "") + ("." if helpers or out["outside"] else "")
+    out["sentence"] = said or g.sentence(out)
     return out

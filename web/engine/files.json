@@ -1,5 +1,5 @@
 {
- "version": "4b3eb5ad9212",
+ "version": "534412b1c5cc",
  "files": [
   "codelens/__init__.py",
   "codelens/api.py",
@@ -30,6 +30,7 @@
   "codelens/lenses/weblibs.py",
   "codelens/passes/__init__.py",
   "codelens/passes/concepts.py",
+  "codelens/passes/context.py",
   "codelens/passes/control.py",
   "codelens/passes/explain.py",
   "codelens/passes/flow.py",
@@ -38,10 +39,12 @@
   "codelens/passes/ideas.py",
   "codelens/passes/link.py",
   "codelens/passes/names.py",
+  "codelens/passes/notes.py",
   "codelens/passes/phrases.py",
   "codelens/passes/routes.py",
   "codelens/passes/serve.py",
   "codelens/passes/tour.py",
+  "codelens/passes/walk.py",
   "codelens/project.py"
  ]
 }

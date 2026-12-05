@@ -44,16 +44,29 @@ METHODS = {
     "backward": "work out how every weight should change (backpropagation from {o})", "zero_grad": "reset the gradients of the last step",
     "step": "take one step with {o}", "detach": "{o} without its gradient history", "item": "the single number inside {o}",
     "cuda": "{o} moved to the GPU", "view": "{o} reshaped to {*}", "reshape": "{o} reshaped to {*}", "unsqueeze": "{o} with an extra dimension at {0}",
-    "squeeze": "{o} without its size-1 dimensions", "permute": "{o} with its dimensions reordered to {*}", "softmax": "{o} turned into probabilities",
+    "squeeze": "{o} without its size-1 dimensions", "transpose": "{o} with dimensions {0} and {1} swapped", "contiguous": "{o}, laid out in one piece in memory",
+    "masked_fill": "{o} with {1} put wherever {0} holds", "masked_fill_": "put {1} into {o} wherever {0} holds", "to": "{o} moved to {0}", "numel": "how many numbers {o} holds",
+    "size": "the shape of {o}", "type_as": "{o} with the same number type as {0}", "float": "{o} as decimal numbers", "long": "{o} as whole numbers", "permute": "{o} with its dimensions reordered to {*}", "softmax": "{o} turned into probabilities",
     "train": "put {o} in training mode", "eval": "put {o} in evaluation mode",
+    # network sockets
+    "settimeout": "stop waiting on {o} after {0} seconds", "connect_ex": "the result of trying to connect {o} to {0} (`0` if something answered)",
+    "connect": "connect {o} to {0}", "bind": "claim the address {0} for {o}", "listen": "have {o} wait for connections", "accept": "the next connection that comes in on {o}",
+    "recv": "up to {0} bytes that arrive on {o}", "sendall": "send {0} through {o}", "setsockopt": "set an option on {o}", "shutdown": "close {o} for sending and receiving",
+    "start": "start {o}", "is_alive": "whether {o} is still running",
+    # command lines
+    "parse_args": "the options given on the command line", "add_argument": "describe the command-line option {0}", "add_parser": "a sub-command called {0}",
+    "reconfigure": "change how {o} works", "add_subparsers": "room for sub-commands",
 }
 FUNCTIONS = {
+    "socket.socket": "a new network socket", "socket.create_connection": "a network connection to {0}", "sqlite3.connect": "a connection to the database {0}",
+    "urlopen": "the answer from the web address {0}", "urllib.request.urlopen": "the answer from the web address {0}", "webbrowser.open": "open {0} in the web browser",
+    "json.load": "the JSON data read from {0}", "json.dump": "write {0} as JSON into {1}", "threading.Thread": "a new thread", "shutil.which": "where the program {0} is installed, if it is",
     "len": "the number of items in {0}", "str": "{0} as text", "int": "{0} as a whole number", "float": "{0} as a decimal number",
     "String": "{0} as text", "Number": "{0} as a number", "parseInt": "{0} as a whole number", "parseFloat": "{0} as a decimal number",
     "bool": "whether {0} is non-empty", "Boolean": "whether {0} is non-empty", "list": "{0} as a list", "set": "the distinct items of {0}", "tuple": "{0} as a tuple",
     "sorted": "{0} in sorted order", "reversed": "{0} back to front", "sum": "the sum of {0}", "max": "the largest of {*}", "min": "the smallest of {*}",
     "abs": "{0} without its sign", "round": "{0} rounded", "enumerate": "{0}, numbered", "zip": "{*} paired up", "range": "the numbers of a range",
-    "isinstance": "{0} is a {1}", "hasattr": "{0} has {1}", "any": "any of {0} is true", "all": "all of {0} are true", "print": "print {*}",
+    "isinstance": "{0} is a {1}", "hasattr": "whether {0} has {1}", "any": "any of {0} is true", "all": "all of {0} are true", "print": "print {*}",
     "input": "what the user types", "open": "the file {0}", "super": "the parent class", "type": "the type of {0}", "iter": "{0}, one at a time",
     "JSON.stringify": "{0} as JSON text", "JSON.parse": "the data in the JSON text {0}", "json.dumps": "{0} as JSON text", "json.loads": "the data in the JSON text {0}",
     "Object.keys": "the keys of {0}", "Object.values": "the values of {0}", "Object.entries": "the key/value pairs of {0}", "Array.from": "{0} as a list",
@@ -67,7 +80,7 @@ FUNCTIONS = {
     "useState": "a piece of state, starting as {0}", "useRef": "a box that survives re-renders, starting with {0}", "useContext": "the shared value from {0}",
     "useNavigate": "a function that changes the page", "useRouter": "the page router", "useParams": "the variable parts of the page address",
     "useSearchParams": "the ?query part of the page address", "require": "the module {0}", "Symbol": "a unique marker",
-    "os.path.join": "a path built from {*}", "os.path.exists": "the path {0} exists", "os.makedirs": "create the folder {0}", "os.getenv": "the environment variable {0}",
+    "os.path.join": "a path built from {*}", "os.path.exists": "whether the path {0} exists", "os.makedirs": "create the folder {0}", "os.getenv": "the environment variable {0}",
     "os.listdir": "everything in the folder {0}", "np.array": "{0} as a NumPy array", "np.zeros": "an array of zeros, shape {0}", "np.concatenate": "{0} glued together",
     "torch.cat": "{0} glued together", "torch.stack": "{0} stacked on a new dimension", "torch.no_grad": "a mode without gradient tracking",
     "torch.tensor": "{0} as a tensor", "torch.zeros": "a tensor of zeros", "torch.randn": "random noise, shape {*}", "torch.save": "save {0} to {1}", "torch.load": "what was saved in {0}",
@@ -83,9 +96,9 @@ STATUS = {200: "all is well", 201: "created", 202: "accepted, not done yet", 204
 COMPARE = {"==": "equals", "!=": "is not", "<": "is less than", ">": "is more than", "<=": "is at most", ">=": "is at least",
            "in": "is in", "not in": "is not in", "is": "is", "is not": "is not", "instanceof": "is a"}
 MATH = {"+": "plus", "-": "minus", "*": "times", "/": "divided by", "//": "divided (whole) by", "%": "modulo", "**": "to the power of", "@": "matrix-multiplied by"}
-ACTION_METHODS = {"append", "push", "extend", "insert", "unshift", "pop", "shift", "sort", "reverse", "clear", "remove", "update", "put", "then", "catch", "write",
+ACTION_METHODS = {"add_argument", "reconfigure", "settimeout", "connect", "bind", "listen", "sendall", "setsockopt", "shutdown", "start", "append", "push", "extend", "insert", "unshift", "pop", "shift", "sort", "reverse", "clear", "remove", "update", "put", "then", "catch", "write",
                   "close", "commit", "rollback", "execute", "preventDefault", "stopPropagation", "backward", "zero_grad", "step", "train", "eval"}
-ACTION_FUNCTIONS = {"print", "console.log", "console.error", "console.warn", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "os.makedirs", "torch.save",
+ACTION_FUNCTIONS = {"webbrowser.open", "json.dump", "print", "console.log", "console.error", "console.warn", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "os.makedirs", "torch.save",
                     "plt.show", "time.sleep", "printf", "free", "scanf", "exit", "sys.exit", "process.exit", "System.out.println", "notFound", "redirect"}
 VERBS = set("""get set add remove delete create make build load save read write fetch send receive update insert find search check validate parse format convert
 render draw show hide open close start stop run init initialize setup handle process compute calculate apply merge split join filter sort map reduce generate
@@ -93,6 +106,30 @@ train test evaluate predict sample encode decode compress expand register login 
 log print count list collect extract resolve normalize clean transform assert ensure is has can should to on use compare copy move rename push pop call execute
 attach detach connect disconnect listen emit dispatch notify schedule retry wait skip raise throw return forward backward enqueue publish subscribe""".split())
 
+
+# calls that answer 0 when all went well, and what that means: (equal to 0, not 0)
+ZERO = {"connect_ex": ("something answers at {0}", "nothing answers at {0}"), "os.system": ("the command {0} worked", "the command {0} failed"),
+        "subprocess.call": ("the command worked", "the command failed"), "memcmp": ("the two blocks of bytes are the same", "the two blocks of bytes differ"),
+        "pthread_create": ("the thread started", "the thread could not start")}
+MINUS_ONE = {"find", "indexOf", "rfind", "lastIndexOf", "search", "findIndex"}       # these answer -1 for "not there"
+BOOL = {"bool", "boolean", "Boolean", "_Bool", "bool_t"}
+# Python runs these by itself when code uses an operator on the object: `a + b` runs a.__add__(b)
+DUNDER = {
+    "__add__": "`a + b`", "__radd__": "`b + a` (when `b` cannot add `a` itself, for example `2 + a`)", "__sub__": "`a - b`", "__rsub__": "`b - a` (when `b` cannot do it itself)",
+    "__mul__": "`a * b`", "__rmul__": "`b * a` (when `b` cannot do it itself, for example `2 * a`)", "__truediv__": "`a / b`", "__rtruediv__": "`b / a` (when `b` cannot do it itself)",
+    "__floordiv__": "`a // b`", "__mod__": "`a % b`", "__pow__": "`a ** b`", "__rpow__": "`b ** a`", "__matmul__": "`a @ b`", "__neg__": "`-a`", "__pos__": "`+a`", "__abs__": "`abs(a)`",
+    "__iadd__": "`a += b`", "__isub__": "`a -= b`", "__imul__": "`a *= b`", "__eq__": "`a == b`", "__ne__": "`a != b`", "__lt__": "`a < b` (and sorting)", "__le__": "`a <= b`", "__gt__": "`a > b`",
+    "__ge__": "`a >= b`", "__hash__": "`hash(a)`, and whenever `a` goes into a set or is used as a dictionary key", "__call__": "`a(...)`, calling the object like a function",
+    "__len__": "`len(a)`", "__getitem__": "`a[key]`", "__setitem__": "`a[key] = value`", "__delitem__": "`del a[key]`", "__contains__": "`x in a`", "__iter__": "`for x in a`",
+    "__next__": "`next(a)`, once per item of a loop", "__enter__": "the start of `with a:`", "__exit__": "the end of `with a:`, even after an error", "__bool__": "`if a:`",
+    "__str__": "`str(a)` and `print(a)`", "__repr__": "`repr(a)`, and when `a` is shown in the console or inside a list", "__getattr__": "`a.name`, when `a` has no `name` of its own",
+    "__setattr__": "every `a.name = value`", "__del__": "the moment `a` is thrown away", "__format__": "`f\"{a:...}\"`", "__aenter__": "the start of `async with a:`", "__aexit__": "the end of `async with a:`",
+    "__await__": "`await a`", "__aiter__": "`async for x in a`", "__post_init__": "the end of setting up a new dataclass object", "__set_name__": "the class being created",
+    "__get__": "reading the attribute this object stands for", "__set__": "setting the attribute this object stands for",
+}
+
+LOCAL = {"127.0.0.1": "this computer", "localhost": "this computer", "::1": "this computer", "0.0.0.0": "every network address of this computer"}
+YESNO = {"is": ("is", "is not"), "was": ("was", "was not"), "has": ("has", "does not have"), "can": ("can", "cannot"), "should": ("should", "should not"), "needs": ("needs", "does not need")}
 
 NOT = {" is empty": " is not empty", " is blank": " is not blank", " holds a value": " holds no value", " has more": " has no more", " contains ": " does not contain ", " equals ": " does not equal ",
        " starts with ": " does not start with ", " ends with ": " does not end with ", " has ": " does not have ", " matches ": " does not match ", " is a ": " is not a ", " says yes": " says no"}
@@ -127,9 +164,15 @@ def first_sentence(doc: str, limit=140) -> str:
     d = re.split(r"(?m)^\s*@[a-zA-Z]+\b", d)[0]
     d = re.sub(r"</?(?:p|b|i|em|strong|code|pre|ul|ol|li|br|a)\b[^>]*>", " ", re.sub(r"\{@\w+\s+([^}]*)\}", r"\1", d))
     d = " ".join(re.sub(r"[-=_*~#─-╿]{3,}", " ", d).split())
+    d = re.sub(r"^%%\s*(\[(markdown|cell|code)[^\]]*\])?\s*", "", d)          # notebook cell markers
     d = re.sub(r"^(GET|POST|PUT|PATCH|DELETE)\s+/\S*[\s:—–-]+(?=\S)", "", d)
     m = re.match(r"(.+?[.!?])(\s|$)", d)
-    d = m[1] if m else d
+    if m and len(m[1].split()) <= 2 and len(d) > len(m[1]) + 1:        # "NOTE! This returns ...": the point is in the next sentence
+        rest = d[len(m[1]):].strip()
+        n = re.match(r"(.+?[.!?])(\s|$)", rest)
+        d = m[1] + " " + (n[1] if n else rest)
+    else:
+        d = m[1] if m else d
     return d if len(d) <= limit else d[:limit - 1].rsplit(" ", 1)[0] + "…"
 
 
@@ -157,6 +200,27 @@ class Explainer:
         hit = self.links.get((sp[0], sp[1]))
         return self.p.symbol(hit[0]) if hit else None
 
+    def made_in_init(self) -> dict:
+        """Fields a class sets up in its constructor with a call: self.c_fc = nn.Linear(...) -> {'c_fc': 'nn.Linear'}"""
+        got = getattr(self, "_made", None)
+        if got is None:
+            got = self._made = {}
+            for c in (n for n in ir.walk(self.d.file.body) if isinstance(n, ir.Class)):
+                for f in (s for s in c.body if isinstance(s, ir.Function) and s.name in ("__init__", "constructor")):
+                    for n in (k for st in f.body for k in ir.walk(st, into_functions=False)):
+                        if isinstance(n, ir.Assign) and isinstance(n.value, ir.Call) and n.targets and isinstance(n.targets[0], ir.Attr) \
+                                and isinstance(n.targets[0].obj, ir.Name) and n.targets[0].obj.id in ("self", "this"):
+                            name = ir.dotted(n.value.fn)
+                            if name and name.split(".")[-1][:1].isupper():
+                                got.setdefault(n.targets[0].name, name)
+        return got
+
+    def callee(self, fn):
+        """The project function a call runs, leaving out web requests that our linker matched to the route that answers them."""
+        sp = fn.name_span if isinstance(fn, ir.Attr) else fn.span
+        hit = self.links.get((sp[0], sp[1]))
+        return self.p.symbol(hit[0]) if hit and hit[2] != "http" else None
+
     # ------------------------------------------------------------- expressions
 
     def phrase(self, e, depth=0) -> str:
@@ -178,6 +242,8 @@ class Explainer:
             return code(e.value)
         if e.type == "str":
             t = str(e.value).replace("\n", " ")
+            if t in LOCAL:
+                return f"{LOCAL[t]} ({code(chr(34) + t + chr(34))})"
             return "an empty text" if not t else code('"' + (t if len(t) < 42 else t[:40] + "…") + '"')
         return {True: "true", False: "false"}[e.value] if isinstance(e.value, bool) else code(e.value)
 
@@ -190,7 +256,7 @@ class Explainer:
         if e.name in ("length", "size") and self.d.file.lang != "python":
             return f"the number of items in {self.phrase(e.obj, d + 1)}"
         if chain:
-            return code(chain) if chain.count(".") > 1 or chain[0].isupper() or e.name[:1].isupper() else f"the {code(e.name)} of {code(chain.rsplit('.', 1)[0])}"
+            return code(chain)
         return f"the {code(e.name)} of {self.phrase(e.obj, d + 1)}"
 
     def colons(self, e) -> bool:
@@ -211,7 +277,8 @@ class Explainer:
     def p_Index(self, e, d):
         o, i = self.phrase(e.obj, d + 1), e.index
         if isinstance(i, ir.Slice):
-            return f"a slice of {o}"
+            s = self.src(e.span, 40)
+            return code(s) if len(s) < 30 else f"a slice of {o}"
         if isinstance(i, ir.Const):
             if i.value == 0 and i.type == "int":
                 return f"the first item of {o}"
@@ -243,8 +310,31 @@ class Explainer:
         sent = self.answer(e, d)
         if sent:
             return sent[0], False
-        sym = self.target(e.fn) if isinstance(e.fn, (ir.Name, ir.Attr)) else None
+        sym = self.callee(e.fn) if isinstance(e.fn, (ir.Name, ir.Attr)) else None
         name = ir.dotted(e.fn)
+        if name == "next" and sym is None and e.args and isinstance(e.args[0], ir.Comp) and e.args[0].gens:
+            c = e.args[0]
+            tg, it, conds = c.gens[0]
+            names = join_and([code(n.id) for n in ir.target_names(tg)])
+            what = names if isinstance(c.elt, ir.Name) and code(c.elt.id) == names else self.phrase(c.elt, d + 1)
+            where = f" for which {join_and([self.condition(x, d + 1) for x in conds])}" if conds else ""
+            other = f", or {self.phrase(e.args[1], d + 1)} if none is" if len(e.args) > 1 else ""
+            return f"the first {what} in {self.phrase(it, d + 1)}{where}{other}", False
+        if name.split(".")[-1] == "Thread" and sym is None and any(k == "target" for k, _ in e.kwargs):
+            runs = next(v for k, v in e.kwargs if k == "target")
+            return f"a new thread that runs {self.phrase(runs, d + 1)} alongside the rest of the program", False
+        if sym is None and isinstance(e.fn, ir.Attr) and isinstance(e.fn.obj, ir.Name) and e.fn.obj.id in ("self", "this") and e.fn.name in self.made_in_init():
+            kind = self.made_in_init()[e.fn.name]
+            what = join_and([self.phrase(a, d + 1) for a in e.args[:2]]) or "nothing"
+            return f"{what} put through this object's {code(e.fn.name)} (a {code(kind)}, set up in {code('__init__' if self.lang == 'python' else 'constructor')})", False
+        if name in ("set", "list", "dict", "tuple", "frozenset", "deque", "OrderedDict", "defaultdict", "Counter") and sym is None and not e.args and not e.kwargs:
+            return {"set": "an empty set", "list": "an empty list", "dict": "an empty dictionary", "tuple": "an empty tuple", "frozenset": "an empty set",
+                    "deque": "an empty queue", "OrderedDict": "an empty dictionary that keeps its order", "Counter": "an empty tally", "defaultdict": "an empty dictionary"}[name], False
+        if name == "sum" and sym is None and len(e.args) == 2:
+            return f"{self.phrase(e.args[1], d + 1)} plus the sum of {self.phrase(e.args[0], d + 1)}", False
+        if name == "range" and sym is None and 1 <= len(e.args) <= 3:
+            a = e.args
+            return f"the numbers from {self.phrase(a[0], d + 1) if len(a) > 1 else '`0`'} up to (not including) {self.phrase(a[1] if len(a) > 1 else a[0], d + 1)}" + (f", in steps of {self.phrase(a[2], d + 1)}" if len(a) == 3 else ""), False
         if sym is None or sym.kind == "variable":
             if self.lang in ("c", "go"):
                 t = self.c_text(name, e.args, d) if self.lang == "c" else self.go_text(name, e, d)
@@ -427,7 +517,7 @@ class Explainer:
 
     def p_Binary(self, e, d):
         if e.op in COMPARE:
-            return self.condition(e, d)
+            return "whether " + self.condition(e, d)
         if e.op == "or":
             return f"{self.phrase(e.left, d + 1)}, or {self.phrase(e.right, d + 1)} if that is empty"
         if e.op == "and":
@@ -443,6 +533,9 @@ class Explainer:
             return f"the numbers from {self.phrase(e.left, d + 1)} up to {'and including' if e.op == '..=' else '(not including)'} {self.phrase(e.right, d + 1)}"
         if e.op == "as":                                 # n @ 1..=5
             return self.phrase(e.right, d)
+        if e.op == "*" and any(isinstance(x, ir.Binary) and x.op in COMPARE for x in (e.left, e.right)):   # (x > 0) * g: g where x > 0, else 0
+            test, value = (e.left, e.right) if isinstance(e.left, ir.Binary) and e.left.op in COMPARE else (e.right, e.left)
+            return f"{self.phrase(value, d + 1)} where {self.condition(test, d + 1)}, and `0` elsewhere"
         if e.op in MATH and d < 2:
             return f"{self.phrase(e.left, d + 1)} {MATH[e.op]} {self.phrase(e.right, d + 1)}"
 
@@ -464,6 +557,8 @@ class Explainer:
         return "an empty list" if not e.items else f"a list of {len(e.items)} item{'s' * (len(e.items) > 1)}" if len(e.items) > 3 else f"the list of {join_and([self.phrase(i, d + 1) for i in e.items])}"
 
     def p_TupleLit(self, e, d):
+        if len(e.items) == 2 and isinstance(e.items[0], ir.Const) and e.items[0].value in LOCAL:      # ("127.0.0.1", port): a socket address
+            return f"port {self.phrase(e.items[1], d + 1)} on {LOCAL[e.items[0].value]}"
         return join_and([self.phrase(i, d + 1) for i in e.items]) if len(e.items) <= 4 else f"{len(e.items)} values"
 
     def p_SetLit(self, e, d):
@@ -480,6 +575,10 @@ class Explainer:
         return f"{what} with {join_and([code(k) for k in ks[:4]])}{' and more' if len(ks) > 4 else ''}" if ks else what
 
     def p_Template(self, e, d):
+        lit = "".join(p for p in e.parts if isinstance(p, str))
+        src = self.src(e.span, 90)
+        if lit.startswith(("http", "/", "ws:", "wss:", "#", "?")) or "://" in lit or len(src) <= 72 and "…" not in src:   # short, or an address: the text says it best
+            return code(src)
         xs = [self.phrase(p, d + 1) for p in e.parts if isinstance(p, ir.Node)]
         return f"a text built from {join_and(xs[:3])}{' and more' if len(xs) > 3 else ''}" if xs else code(self.src(e.span))
 
@@ -523,7 +622,12 @@ class Explainer:
         if isinstance(e, ir.Binary):
             if e.op in ("and", "or"):
                 return f"{self.condition(e.left, d + 1)} {e.op} {self.condition(e.right, d + 1)}"
+            if e.op in ("==", "!=") and ir.dotted(e.left) == "__name__" and isinstance(e.right, ir.Const) and e.right.value == "__main__":
+                return "this file is run directly, not brought in by another file" if e.op == "==" else "this file is brought in by another file"
             if e.op in COMPARE:
+                said = self.numbered(e, d)
+                if said:
+                    return said
                 r = e.right
                 if self.d.file.lang == "c" and isinstance(e.left, ir.Call) and e.op in ("==", "!="):
                     fn, same = ir.dotted(e.left.fn), e.op == "=="
@@ -560,6 +664,9 @@ class Explainer:
                 return f"{self.phrase(x, d + 1)} is {'true' if x is e else 'false'}" if self.vague(x) else f"it is {'' if x is e else 'not '}{self.bool_words(x)}"
         if isinstance(e, ir.Unary) and e.op == "not":
             x = e.x
+            said = self.predicate(x, d, True)
+            if said:
+                return said
             if isinstance(x, (ir.Name, ir.Attr)):
                 return f"{self.phrase(x, d + 1)} is empty or false" if self.vague(x) else f"it is not {self.bool_words(x)}"
             c = self.condition(x, d + 1)
@@ -570,11 +677,59 @@ class Explainer:
         if isinstance(e, (ir.Name, ir.Attr)):
             return f"{self.phrase(e, d + 1)} is set" if self.vague(e) else f"it is {self.bool_words(e)}"
         if isinstance(e, ir.Call):
+            said = self.predicate(e, d)
+            if said:
+                return said
             t, action = self.call(e, d + 1)
             return re.sub(r"^whether ", "", t) if not t.endswith("()`") and t.startswith("whether ") else t if " is a " in t or t.startswith(("any of", "all of", "at least one", "every ")) else f"{t} says yes"
         if isinstance(e, ir.Const):
             return "always" if e.value else "never"
         return self.phrase(e, d + 1)
+
+    def numbered(self, e, d):
+        """`x.connect_ex(a) != 0`, `s.find(t) == -1`, `r.returncode == 0`: a number that stands for yes or no, said as what it means."""
+        l, r, op = e.left, e.right, e.op
+        if isinstance(l, ir.Const) and not isinstance(r, ir.Const) and op in ("==", "!="):
+            l, r = r, l
+        val = r.value if isinstance(r, ir.Const) and r.type == "int" else -r.x.value if isinstance(r, ir.Unary) and r.op == "-" and isinstance(r.x, ir.Const) and r.x.type == "int" else None
+        if val is None:
+            return None
+        if isinstance(l, ir.Attr) and l.name in ("returncode", "exitcode", "exit_code", "status") and val == 0 and op in ("==", "!="):
+            return f"{self.phrase(l.obj, d + 1)} {'worked' if op == '==' else 'failed'} (it ended with {'code 0' if op == '==' else 'a code other than 0'})"
+        if not isinstance(l, ir.Call):
+            return None
+        name = ir.dotted(l.fn)
+        short = l.fn.name if isinstance(l.fn, ir.Attr) else name
+        if val == 0 and op in ("==", "!="):
+            pair = ZERO.get(name) or (ZERO.get(short) if isinstance(l.fn, ir.Attr) else None)
+            if pair:
+                return self.fill(pair[op == "!="], self.phrase(l.fn.obj, d + 1) if isinstance(l.fn, ir.Attr) else "", l.args, d)
+        if short in MINUS_ONE and isinstance(l.fn, ir.Attr) and l.args:
+            there = {(-1, "=="): False, (-1, "!="): True, (-1, ">"): True, (0, ">="): True, (0, "<"): False, (-1, "<="): False}.get((val, op))
+            if there is not None:
+                o, x = self.phrase(l.fn.obj, d + 1), self.phrase(l.args[0], d + 1)
+                return f"{o} {'contains' if there else 'does not contain'} {x}"
+        return None
+
+    def predicate(self, e, d, neg=False):
+        """A call to one of the project's yes/no functions, said as the question it answers: `free(port)` -> `port` is free."""
+        if not isinstance(e, ir.Call) or not isinstance(e.fn, (ir.Name, ir.Attr)):
+            return None
+        sym = self.target(e.fn)
+        if sym is None or sym.kind not in ("function", "method"):
+            return None
+        m = re.match(r"(is|has|can|should|was|needs)(?:_|(?=[A-Z]))(\w+)$", sym.name)
+        if m:
+            verb, rest = m.groups()
+        elif (sym.returns or "").strip() in BOOL and words(sym.name).split(" ")[0] not in VERBS:
+            verb, rest = "is", sym.name
+        else:
+            return None
+        # `api.picture(p)` calls a function kept in another file: its question is about `p`, not about `api`
+        method = isinstance(e.fn, ir.Attr) and (sym.kind == "method" or bool(sym.cls)) and not (isinstance(e.fn.obj, ir.Name) and e.fn.obj.id in ("self", "this") and not e.args)
+        who = self.phrase(e.fn.obj, d + 1) if method else self.phrase(e.args[0], d + 1) if e.args else "it"
+        extra = f" {self.phrase(e.args[0], d + 1)}" if method and e.args else ""
+        return f"{who} {YESNO[verb][neg]} {words(rest)}{extra} ({code(sym.name + '()')})"
 
     def shape(self, p, what) -> str:
         """A pattern in words: `Some(x)` -> there is one, called x."""
@@ -713,6 +868,10 @@ class Explainer:
         sent = self.answer(s.x.x if isinstance(s.x, ir.Await) else s.x)
         if sent and sent[2][:1].islower() and sent[2] != "jsonify":
             return f"send {sent[0]} and stop here"
+        if isinstance(s.x, ir.Call) and self.lang == "python":         # return print(...): done for what it does, and the function ends
+            t, action = self.call(s.x)
+            if action:
+                return f"{t}, and stop here"
         return f"give back {self.phrase(s.x)}"
 
     def s_Raise(self, s):
@@ -794,6 +953,21 @@ class Explainer:
 
     def s_With(self, s):
         e, t = s.items[0]
+        name = ir.dotted(e.fn) if isinstance(e, ir.Call) else ir.dotted(e)
+        short = name.split(".")[-1]
+        as_ = f" as {self.phrase(t)}" if t is not None else ""
+        if name in ("open", "io.open", "codecs.open") or short == "open" and isinstance(e, ir.Call) and isinstance(e.fn, ir.Attr) and not e.args:
+            what = f"the file {self.phrase(e.args[0])}" if name != "open" or not e.args else f"the file {self.phrase(e.args[0])}"
+            return f"open {what}{as_}; it is closed again at the end, even if something fails"
+        if re.search(r"(^|[._])(lock|mutex|Lock|RLock|Semaphore)(\(\))?$", name or self.src(e.span)):
+            return f"hold {self.phrase(e)} while doing the steps inside, so no other thread does them at the same time"
+        if name in ("torch.no_grad", "torch.inference_mode"):
+            return "for the steps inside, do not keep track of gradients: nothing here is trained, so this saves memory and time"
+        v = self.phrase(e)
+        if v.startswith(("a new ", "an empty ", "a network ", "a connection")):
+            return f"make {v}" + (f" called {self.phrase(t)}" if t is not None else "") + "; it is closed again at the end, even if something fails"
+        if v.startswith(("the answer from", "the file")):
+            return f"get {v}{as_}; it is closed again at the end, even if something fails"
         return f"use {self.phrase(e)}" + (f" as {self.phrase(t)}" if t is not None else "") + " for the steps inside, and tidy up afterwards"
 
     def s_Function(self, s):

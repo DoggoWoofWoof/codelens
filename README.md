@@ -13,8 +13,9 @@ the page is not allowed to send anything anywhere except to ask GitHub and jsDel
 | View | What it shows |
 | --- | --- |
 | Start here | What the repository is, where each picture lives, a guided walk, and a reading list that remembers what you understood |
+| In order | The way to learn a repository: what it is for, where it is entered (pages, servers and their addresses, programs, scripts, notebooks), then every part in the order the program uses it. Each function comes with the line that needs it, each class with what it keeps and what it can do, and each new file with why its functions live together |
 | Map | Folders and files as a graph, with arrows to what they use. Click a box to go inside it |
-| Function | **In short**: what it does in order, what it needs, changes, gives back and relies on. **Steps**: a flowchart you can walk through one step at a time. **Data**: which value feeds which step. **Links**: a graph of who calls it and what it calls. **In Python**: the same steps in Python. **Ideas in it**: the programming ideas it uses |
+| Function | **In short**: why it is needed (the road from where the program begins, and what each caller does with its answer), what it does in order with the author's own comments beside each step, where its inputs come from, and what data it shares with other functions. **Steps**: a flowchart you can walk through one step at a time. **Data**: which value feeds which step. **Links**: a graph of who calls it and what it calls. **In Python**: the same steps in Python. **Ideas in it**: the programming ideas it uses |
 | Variable | Where a value goes and where it comes from, across functions and files |
 | Screens | React, Next, Expo and HTML pages you can click. Each click shows the code behind it |
 | Networks | PyTorch and Keras models, layer by layer, with shapes and parameter counts |
@@ -43,7 +44,7 @@ If CodeLens is already open in another terminal, it uses that one. Ctrl+C stops 
     source -> frontends/ (tree-sitter) -> ir.py -> passes/ -> lenses/ -> api.py (JSON) -> web/blocks/
 
 - `frontends/` turns each language into one shared tree, `ir.py`. To add a language, write one more frontend.
-- `passes/` work on that tree only: names, links, data flow, control flow, explanations, concepts, routes, the tour.
+- `passes/` work on that tree only: names, links, data flow, control flow, explanations, concepts, routes, the tour. `notes.py` files the author's comments under the lines they talk about, `context.py` says why a function is needed, and `walk.py` lays out the order to learn the whole repository in.
 - `lenses/` know a library or a kind of project: models, screens, Tailwind, the Python view.
 - `api.py` answers questions about a repository. `server.py` passes them on locally. On the website `inbrowser.py` does, with Python running in a web worker (Pyodide).
 - `web/blocks/` are the pictures. `graph.js` draws every diagram. To add a view, write a block and add a line to `VIEWS` in `web/app.js`.

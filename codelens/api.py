@@ -18,6 +18,8 @@ from .lenses.tokens import file_view, tokens
 from .passes import graph
 from .passes.control import Chart
 from .passes.gist import gist
+from .passes.context import context
+from .passes.walk import walk
 from .passes.explain import Explainer
 from .passes.flow import Tracer
 from .passes.tour import overview, reading_list, tour
@@ -241,6 +243,8 @@ READ = {
     "flow": lambda p, q: p.flow(symbol(p, q.get("sid", "")).id).to_json(),
     "chart": lambda p, q: Chart(p, symbol(p, q.get("sid", "")).id).to_json(),
     "gist": lambda p, q: gist(p, symbol(p, q.get("sid", "")).id),
+    "context": lambda p, q: context(p, symbol(p, q.get("sid", "")).id),
+    "walk": lambda p, q: walk(p, q.get("from") or None),
     "python": get_python,
     "trace": get_trace,
     "map": get_map,
