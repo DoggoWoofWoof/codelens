@@ -16,10 +16,25 @@ export class OrderView {
     const from = now.from || "";
     if (this.w && this.from === from) return;
     this.from = from;
-    into(this.main, async () => {
-      this.w = await this.cx.p.get("walk", from ? { from } : {});
+    into(this.main, async mine => {
+      const w = await this.cx.p.get("walk", from ? { from, guide: "later" } : { guide: "later" });
+      if (!mine()) return;
+      this.w = w;
       this.draw();
+      if (w.later)                    // a guide worked out from the code takes longest: the walk is read while it is made
+        this.cx.p.get("guide").catch(() => null).then(g => { w.guide = g; w.later = false; if (this.w === w) this.again(); });
     }, "Finding the order to read it in…");
+  }
+
+  /** Draw again once the guide has come, keeping what the reader is looking at where it is. */
+  again() {
+    const box = this.main.parentElement, top = box.getBoundingClientRect().top;
+    const rows = () => [...this.main.querySelectorAll("ol.order > li")];
+    const i = box.scrollTop > 0 ? rows().findIndex(r => r.getBoundingClientRect().bottom > top) : -1;
+    const was = i >= 0 ? rows()[i].getBoundingClientRect().top : 0;
+    this.draw();
+    const r = i >= 0 && rows()[i];
+    if (r) box.scrollTop += r.getBoundingClientRect().top - was;
   }
 
   draw() {
@@ -33,6 +48,7 @@ export class OrderView {
       h("p.order-how", "Reading one file after another shows the parts but not what they are for. This goes the other way: first how the program is used, then where each use enters the code, " +
         "then every part in the order the program reaches it, with the line that needs it and what sets it going. When the road enters a new file, a card says what the file is for and why its functions sit together."),
       this.usage(w, at),
+      w.later && h("p.o-later.soft", "Working out a guide to learn it in, from the code. It will appear here; the walk below is ready to read now."),
       w.guide && this.guide(w.guide, at),
       w.guide && h("p.o-then", "That was the guide. What follows is worked out from the code itself: each way into the program, then every part in the order the program reaches it."),
       doors.length > 1 && h("section", h("h2", "Ways in"), h("p", "A program can be entered in more than one place. The walk below takes them in this order; pick one to follow only that road."),
@@ -142,6 +158,7 @@ export class OrderView {
     if (s.kind === "file")
       return h("li.o-file", points(h("button.o-path", { type: "button", onclick: at(s.path, null) }, icon("file", 13), h("b", s.path), s.role && h("span.soft", ` ${s.role}`)), s.path, null),
         s.about && h("p", prose(s.about)),
+        s.made?.length > 0 && h("p.o-made", h("span.soft", "The files it names: "), s.made.map(m => points(h("button.chip", { type: "button", onclick: at(m, null), title: "Open " + m }, icon("file", 12), h("code", m)), m, null))),
         s.together?.length > 0 && h("div.o-together", h("p.soft.small", "Why these live together in one file"), h("ul", s.together.map(t => h("li", prose(t))))),
         (s.count > 0 || s.types?.length > 0) && h("p.soft.small", [s.count > 0 && plural(s.count, "function"), s.types?.length > 0 && ["; its types: ", s.types.map((t, i) => [i ? ", " : "", h("code", t)])]]),
         s.users?.length > 0 && h("p.soft.small", "Used by ", s.users.map((u, i) => [i ? ", " : "", h("button.inl", { type: "button", onclick: at(u, null) }, base(u))])));

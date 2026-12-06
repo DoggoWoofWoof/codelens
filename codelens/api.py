@@ -19,7 +19,7 @@ from .passes import graph
 from .passes.control import Chart
 from .passes.gist import gist
 from .passes.context import context
-from .passes.walk import walk
+from .passes.walk import made_guide, walk
 from .passes.layers import layers
 from .passes.journey import journey
 from .passes.practice import practice
@@ -257,7 +257,8 @@ READ = {
     "chart": lambda p, q: Chart(p, symbol(p, q.get("sid", "")).id).to_json(),
     "gist": lambda p, q: gist(p, symbol(p, q.get("sid", "")).id),
     "context": lambda p, q: context(p, symbol(p, q.get("sid", "")).id),
-    "walk": lambda p, q: walk(p, q.get("from") or None),
+    "walk": lambda p, q: walk(p, q.get("from") or None, q.get("guide") != "later"),
+    "guide": lambda p, q: made_guide(p),
     "layers": lambda p, q: layers(p),
     "journey": lambda p, q: journey(p, q.get("from") or None),
     "practice": lambda p, q: practice(p, number(q, "seed"), [x for x in str(q.get("again") or "").split(",") if x][:10]),

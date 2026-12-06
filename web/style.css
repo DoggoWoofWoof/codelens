@@ -353,6 +353,8 @@ ol.order { list-style: none; margin: 10px 0 0; padding: 0; }
 .o-door h2 { font-size: 17px; font-family: var(--mono); overflow-wrap: anywhere; } .o-door .o-no { color: var(--soft); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
 .o-file { margin: 18px 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--mark); border-radius: 6px; background: var(--paper); }
 .o-file > p { margin-top: 4px; max-width: 70ch; }
+.o-made { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; } .o-made code { font-size: 12px; overflow-wrap: anywhere; }
+.o-later { margin: 14px 0; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 6px; max-width: 72ch; }
 .o-path { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; text-align: left; } .o-path b { font: 650 13.5px var(--mono); overflow-wrap: anywhere; }
 .o-together { margin-top: 8px; } .o-together ul { margin: 3px 0 0; padding-left: 18px; } .o-together li { margin: 2px 0; max-width: 72ch; }
 .o-step { position: relative; margin-left: calc(var(--d, 0) * 16px); padding: 9px 0 10px 12px; border-left: 2px solid var(--line); }
