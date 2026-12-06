@@ -39,7 +39,13 @@ EVENTS = {
     "blur": "it loses the keyboard focus", "toggle": "it is opened or closed", "drop": "something is dropped on it", "dragover": "something is dragged over it",
     "paste": "the person pastes", "beforeunload": "the page is about to close", "visibilitychange": "the tab is hidden or shown again", "storage": "another tab changes saved data",
     "close": "it is closed", "open": "it opens", "end": "it ends", "ended": "it ends", "data": "data arrives", "connection": "someone connects", "exit": "the program ends",
-    "contextmenu": "the person right-clicks it", "touchstart": "a finger touches it", "animationend": "its animation ends", "transitionend": "its transition ends",
+    "contextmenu": "the person right-clicks it", "touchstart": "a finger touches it", "touchend": "the finger lifts off it", "touchmove": "a finger moves on it",
+    "touchcancel": "the touch is broken off", "animationend": "its animation ends", "transitionend": "its transition ends",
+    # React Native
+    "press": "the person taps it", "longpress": "the person presses and holds it", "pressin": "a finger goes down on it", "pressout": "the finger lifts off it",
+    "changetext": "the person types into it", "submitediting": "the person presses the keyboard's done key", "endediting": "the person leaves the text box",
+    "valuechange": "the person changes its value", "refresh": "the person pulls down to refresh", "endreached": "the list is scrolled near its end",
+    "requestclose": "the person asks to close it (the Back button, or a swipe)",
 }
 LISTEN = {"addEventListener", "on", "once", "addListener", "subscribe", "listen", "bind", "connect", "observe", "onmessage", "addRoute"}
 SKIP_HOLDERS = {"map", "forEach", "filter", "reduce", "some", "every", "find", "findIndex", "flatMap", "sort", "sorted", "min", "max", "sum", "any", "all", "replace", "key"}
@@ -471,6 +477,16 @@ def trigger(x, root, span, kind="call"):
         for key, val in holder.items:
             if val is fn and isinstance(key, ir.Const) and isinstance(key.value, str) and re.match(r"on[A-Za-z]", key.value):
                 return f"when {event_words(key.value[2:])}", holder.span
+        return None
+    if isinstance(holder, ir.JSX):                               # `<button onClick={save}>`, `<Pressable onPress={() => go()}>`
+        for name, val, _ in holder.attrs:
+            if val is not fn or not name:
+                continue
+            ev = name[2:].lower() if re.match(r"on[A-Z]", name) else ""
+            if ev and (ev in EVENTS or not holder.tag_expr):
+                return f"when {event_words(name[2:])}", holder.span
+            if holder.tag_expr is not None and holder.tag:     # a component's own prop (`onSelect`, `renderItem`): it decides when
+                return f"whenever {code(holder.tag)} calls its {code(name)} (it is handed to {code(holder.tag)}, not run on the spot)", holder.span
         return None
     if isinstance(holder, ir.Assign) and holder.value is fn and holder.targets and isinstance(holder.targets[0], ir.Attr) and re.match(r"on[a-z]", holder.targets[0].name):
         return f"when {event_words(holder.targets[0].name[2:])}", holder.span

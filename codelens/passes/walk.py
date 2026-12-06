@@ -87,6 +87,12 @@ class Walk:
                 have.add(r.handler)
                 routes.append(self.door(r.handler, f"answers the web address {code(r.method + ' ' + r.path)}", "route", f"{r.method} {r.path}"))
         brought_in = {q for i in self.lk.file_imports.values() for q in i}
+        pages = 0
+        for g in sorted(self.p.web.pages, key=lambda g: (g.path.count("/"), g.path)):   # Next and Expo draw a page by its file's name: nothing imports it
+            if pages < 8 and g.kind in ("next", "expo") and g.component in self.lk.symbols and g.component not in have and g.file not in brought_in and not is_test(g.file):
+                pages += 1
+                have.add(g.component)
+                out.append(self.door(g.component, f"the page at the address {code(g.path)}, which the framework draws when that address is opened", "page", g.path))
         for c in self.cmds:
             mod = f"{c['path']}::" if c.get("path") else ""
             if c["kind"] == "run" and mod in self.lk.symbols and mod not in have and c["sid"] in (mod, "") and not is_test(c["path"]):
@@ -318,7 +324,7 @@ class Walk:
         kind = d["kind"]
         run = [c for c in self.cmds if c["kind"] in ("run", "test") and c["path"] == d["path"]][:6]
         users = sorted({q for q, i in self.lk.file_imports.items() if d["path"] in i and q != d["path"] and not is_test(q)})
-        when = {"page": "when the browser opens the page", "route": f"when a request for {d['name']} arrives: the browser (or another program) asks for that address",
+        when = {"page": "when the browser opens the page" if d["path"].endswith((".html", ".htm")) else f"when the app opens the address {code(d['name'])}", "route": f"when a request for {d['name']} arrives: the browser (or another program) asks for that address",
                 "server": "when you run it: it sets up the server, which then waits for requests", "notebook": "when you run its cells, one at a time"}.get(kind, "when you run it")
         try:
             opts = self.u.options(d["sid"]) if kind not in ("route", "page") else {}
@@ -331,7 +337,7 @@ class Walk:
         if kind == "server" and users and not run:
             when = f"when {join_and([code(u) for u in users[:3]])} sets it going: it sets up the server, which then waits for requests"
         return {"kind": "door", "n": n + 1, "of": len(self.doors), **{k: d[k] for k in ("sid", "path", "name", "why")}, "type": kind, "when": when,
-                "run": run, "default": "" if run or kind == "route" or kind == "server" and users else self.u.default(d["sid"]), "options": {k: v for k, v in opts.items() if v}, "outline": outline}
+                "run": run, "default": "" if run or kind in ("route", "page") or kind == "server" and users else self.u.default(d["sid"]), "options": {k: v for k, v in opts.items() if v}, "outline": outline}
 
     def say(self, sid) -> str:
         s = self.lk.symbols[sid]
