@@ -131,7 +131,7 @@ export function tile(role, kind) {
   return h("span.tile", { "data-role": role in ROLES ? role : "config", title: ROLES[role] || kind || "" }, icon(kind === "folder" ? "folder" : kind === "class" ? "class" : role in ROLES ? role : kind || "file", 12));
 }
 
-export const KIND = { function: "function", method: "method", class: "class", component: "component", hook: "inline function", interface: "data shape", type: "type", enum: "list of choices", struct: "data shape", module: "file", constant: "value" };
+export const KIND = { function: "function", method: "method", class: "class", component: "component", hook: "inline function", interface: "data shape", type: "type", enum: "list of choices", struct: "data shape", module: "file", constant: "value", variable: "value" };
 
 export function button(label, act, opt = {}) {
   return h("button" + (opt.cls ? "." + opt.cls : ""), { type: "button", onclick: act, title: opt.title, "aria-label": opt.icon && !label ? opt.title : null, "aria-pressed": opt.on == null ? null : String(opt.on), disabled: !!opt.off }, opt.icon && icon(opt.icon), label && h("span", label), opt.key && h("kbd", opt.key));

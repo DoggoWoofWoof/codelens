@@ -8,7 +8,44 @@ from .. import ir
 from .base import CFamily, unescape
 
 
+def _scoped_names(n):
+    """a.b.C as a scoped type: its names, left to right."""
+    out = []
+    for c in n.children:
+        if c.type == "scoped_type_identifier":
+            out += _scoped_names(c)
+        elif c.type == "type_identifier":
+            out.append(c)
+    return out
+
+
 class JavaFrontend(CFamily):
+    def lower(self):
+        f = super().lower()
+        f.type_uses = self.type_uses()
+        return f
+
+    def type_uses(self) -> list:
+        """Each class or interface named as a type: `Shape s`, `List<Order>`, `throws BadInput`, `a.b.Config`.
+        Not a generic's own letter (`<T>`), which is made there."""
+        out, skip, stack = [], set(), [self.tree.root_node]
+        while stack:
+            n = stack.pop()
+            t = n.type
+            if t in ("line_comment", "block_comment", "string_literal", "character_literal"):
+                continue
+            if t == "type_parameter":
+                skip.update(c.start_byte for c in n.children if c.type in ("type_identifier", "identifier"))
+            elif t == "scoped_type_identifier":
+                parts = [self.text(c) for c in _scoped_names(n)]
+                if parts:
+                    out.append((tuple(parts), self.span(n)))
+                continue
+            elif t == "type_identifier" and n.start_byte not in skip:
+                out.append(((self.text(n),), self.span(n)))
+            stack.extend(reversed(n.children))
+        return out
+
     lang = "java"
     grammar = Language(grammar.language())
     comment_types = {"line_comment", "block_comment"}

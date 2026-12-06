@@ -2,7 +2,7 @@
 import { h, fill, icon, tile, button, choices, into, known, bus, prose, plural, base, clip, KIND, notice, points, still, pref } from "../lib.js";
 import { Graph, tip } from "./graph.js";
 
-const HOW = { call: "calls", new: "creates", render: "draws", ref: "mentions", http: "by web request", base: "builds on" };
+const HOW = { call: "calls", new: "creates", render: "draws", ref: "mentions", http: "by web request", base: "builds on", shape: "has this shape" };
 const HEAD = { decision: ["A choice", "config"], loop: ["Goes around", "again"], return: ["The answer", "check"], raise: ["Gives up with an error", "warn"], try: ["Careful", "warn"] };
 
 export class FunctionView {
@@ -47,9 +47,10 @@ export class FunctionView {
   }
 
   tabs() {
-    const s = this.s;
-    if (s.kind === "class" || s.members?.length && !s.params) return [["parts", "Parts"], ["calls", "Links"], ["python", "In Python"], s.concepts.length && ["ideas", "Ideas in it"]].filter(Boolean);
-    if (["interface", "type", "enum", "struct"].includes(s.kind)) return [["parts", "Parts"], ["calls", "Links"]];
+    const s = this.s, has = !!(s.fields?.length || s.members?.length || s.bases?.length || s.children?.length);
+    if (s.kind === "class" || s.members?.length && !s.params) return [has && ["parts", "Parts"], ["calls", "Links"], ["python", "In Python"], s.concepts.length && ["ideas", "Ideas in it"]].filter(Boolean);
+    if (["interface", "type", "enum", "struct", "trait"].includes(s.kind)) return [has && ["parts", "Parts"], ["calls", "Links", "Who uses it and what it uses"]].filter(Boolean);
+    if (s.kind === "variable" || s.kind === "constant") return [["calls", "Links", "Who uses it and what it uses"]];
     return [["gist", "In short", "What it does, what it needs, what it changes and what it gives back"], ["steps", "Steps", "A flowchart of every step, which you can walk through"], ["data", "Data", "Which step's values feed which other step"], ["calls", "Links", "Who calls it and what it calls, drawn as a graph"], ["python", "In Python", "The same steps written the way Python would"], s.concepts.length && ["ideas", "Ideas in it", "The programming ideas it uses, each explained"]].filter(Boolean);
   }
 
@@ -84,6 +85,9 @@ export class FunctionView {
       const [g, c] = await Promise.all([cx.p.get("gist", { sid: this.sid }), cx.p.get("context", { sid: this.sid }).catch(() => ({}))]);
       if (!mine()) return;
       if (!g.moves) return notice("Nothing to sum up here", "This one only describes something. The code on the right is all there is.");
+      if (!g.moves.length) return notice("Its body is empty", s.owner
+        ? `It does nothing when run. Often that is on purpose: a class built on ${s.owner.name} fills it in, or doing nothing is the point. Its name and what it takes are the outline.`
+        : "It does nothing when run. Often that is on purpose: something else fills it in, or doing nothing is the point.");
       const at = (p, sp) => () => sp && cx.show(p, sp);
       // what the author wrote next to the code: shown as theirs, with the line it came from
       const note = (n, p = path) => points(h("button.note." + n.kind, { type: "button", onclick: at(p, [n.line, 0, n.line, 999]), title: `Comment on line ${n.line}` },
@@ -217,9 +221,17 @@ export class FunctionView {
       if (!mine()) return;
       fill(this.side, choices([["1", "One step"], ["2", "Two"], ["3", "Three"]], depth, k => { pref.set("reach", k); this.calls(); }, "How far to look"));
       const g = h("div", { style: { display: "flex", "flex-direction": "column", height: c.nodes.length > 12 ? "72%" : "58%", "flex": "none", "border-bottom": "1px solid var(--line)" } }, this.graph.el);
-      const row = (x, test) => h("li", points(h("button.row", { type: "button", onclick: () => x.use ? this.cx.show(x.use.path, x.use.span) : this.cx.fn(x.sid, x.path, x.span), ondblclick: () => this.cx.fn(x.sid, x.path, x.span), title: x.conf === 0 ? "A guess: only the name fits" : `${x.path}, line ${x.use?.span[0] ?? x.span[0]}` }, tile(x.role, x.kind), h("b", x.kind === "module" ? base(x.path) : x.name), h("span.where", [HOW[x.how] || "", x.times > 1 && ` ${x.times}×`, x.conf === 0 && " (guess)", test && " (test)"])), x.use?.path || x.path, x.use?.span));
-      const box = (t, why, list) => h("div", h("h3", t, " ", h("span", list.length || "")), list.length ? h("ul.rows", list.slice(0, 40).map(x => row(x, x.test))) : h("p.soft", why));
-      fill(this.main, h("div.scroll", { style: { display: "flex", "flex-direction": "column" } }, c.nodes.length > 1 && g, h("div.lists", box("Who uses it", "Nothing in this repository uses it directly. It may be started by a framework, by a person, or not at all.", s.callers), box("What it uses", "It uses nothing else from this repository.", s.callees),
+      const label = x => x.kind === "module" ? base(x.path) : x.kind === "method" && x.qual ? x.qual : x.name;
+      const row = (x, test, twin) => h("li", points(h("button.row", { type: "button", onclick: () => x.use ? this.cx.show(x.use.path, x.use.span) : this.cx.fn(x.sid, x.path, x.span), ondblclick: () => this.cx.fn(x.sid, x.path, x.span), title: x.conf === 0 ? "A guess: only the name fits" : `${x.path}, line ${x.use?.span[0] ?? x.span[0]}` }, tile(x.role, x.kind), h("b", label(x), twin && h("span.place", " ", x.path.split("/").slice(-2).join("/"))), h("span.where", [x.how === "part" && x.part ? `uses ${x.part}` : HOW[x.how] || "", x.times > 1 && ` ${x.times}×`, x.conf === 0 && " (guess)", test && " (test)"])), x.use?.path || x.path, x.use?.span));
+      const box = (t, why, list, all = list.length) => {            // 40 rows, then a button for the rest of those sent
+        const seen = new Map(); for (const x of list) seen.set(label(x), (seen.get(label(x)) || 0) + 1);
+        const one = x => row(x, x.test, seen.get(label(x)) > 1);        // the same name twice: say where each is
+        const ul = h("ul.rows", list.slice(0, 40).map(one));
+        const cut = all > list.length && h("p.soft.small", `The first ${list.length} of ${all} are listed.`);
+        const more = list.length > 40 && h("button.link", { type: "button", onclick: e => { fill(ul, list.map(one)); cut ? e.currentTarget.replaceWith(cut) : e.currentTarget.remove(); } }, `Show all ${list.length}`);
+        return h("div", h("h3", t, " ", h("span", all || "")), list.length ? [ul, more || cut] : h("p.soft", why));
+      };
+      fill(this.main, h("div.scroll", { style: { display: "flex", "flex-direction": "column" } }, c.nodes.length > 1 && g, h("div.lists", box("Who uses it", /^use\w+ callback$/.test(s.name) ? ["React runs it, not other code: it is handed to ", h("code", s.name.split(" ")[0]), "."] : / callback$/.test(s.name) ? ["It is handed to ", h("code", s.name.slice(0, -9)), ", which runs it when the time comes. No line here calls it by name."] : /^test/i.test(s.name) && /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$/.test(s.path) ? "The test runner finds it by its name and runs it. No line here calls it." : (s.decorators || []).includes("Test") ? ["The test runner finds it by its ", h("code", "@Test"), " mark and runs it. No line here calls it."] : (s.decorators || []).includes("FXML") ? ["Marked ", h("code", "@FXML"), ": a JavaFX screen layout (an .fxml file) names it, to run when that part of the screen is used. No line here calls it."] : (s.decorators || []).includes("Override") ? ["Marked ", h("code", "@Override"), ": it takes the place of the method with the same name in the class it is built on, so whatever calls that one (often the framework) runs this instead."] : /^__\w+__$/.test(s.name) && s.kind === "method" ? "Python runs it by itself when the object is used that way (In short says when), so no line calls it by name." : s.name === "__all__" ? ["Python reads it: ", h("code", "from … import *"), " brings in only the names listed here."] : s.name === "__version__" ? "Packaging tools and people read it to tell which version this is. No line here needs it." : /(^|\/)docs?\/(source\/)?conf\.py$/.test(s.path) && s.kind === "variable" ? "Sphinx reads this setting by its name when it builds the documentation. No line here reads it." : ["function", "method", "component", "hook"].includes(s.kind) ? "Nothing in this repository uses it directly. It may be started by a framework, by a person, or not at all." : (s.members || []).some(m => (m.decorators || []).includes("FXML")) ? ["Its methods are marked ", h("code", "@FXML"), ": a JavaFX screen layout (an .fxml file) names it as the code behind that screen, and JavaFX makes it. No Java line here does."] : (s.members || []).some(m => m.name === "main") && /\.java$/.test(s.path) ? ["It holds ", h("code", "main"), ", where Java starts the program: it is run by name from the command line, not used by other code."] : "Nothing else in this repository says its name. Another program may use it, or nothing does any more.", s.callers, s.callers_all), box("What it uses", "It uses nothing else from this repository.", s.callees, s.callees_all),
         c.libraries.length > 0 && h("div", h("h3", "From outside"), h("p", c.libraries.map((l, i) => [i ? " " : "", h("code", l)]))))));
       if (c.nodes.length < 2) return;
       this.graph.opt = { ...this.graph.opt, dir: "LR", fit: "all", gap: [12, 60], floor: .6, path: null };

@@ -495,14 +495,56 @@ class JavaScriptFrontend(CFamily):
         return ir.JSX(self.span(n), "", None, [], [self.expr(c) for c in self.kids(n)])
 
 
+NAMES_A_TYPE = {"type_alias_declaration", "interface_declaration", "class_declaration", "abstract_class_declaration", "type_parameter"}
+
+
+def type_uses(fe) -> list:
+    """Every type the code names: in an annotation, a generic, `implements`, `extends`, `as` or `satisfies`. `body: Body`
+    gives `(("Body",), span)`; `tok.Scope` gives `(("tok", "Scope"), span)`. The name a declaration gives itself and a
+    generic's own parameters (`<T>`) are not uses."""
+    out, stack = [], [(fe.tree.root_node, frozenset())]
+    while stack:
+        n, params = stack.pop()
+        t = n.type
+        if t == "type_identifier":
+            p, name = n.parent, fe.text(n)
+            if name not in params and not (p is not None and p.type in NAMES_A_TYPE and p.child_by_field_name("name") == n):
+                out.append(((name,), fe.span(n)))
+            continue
+        if t == "nested_type_identifier":
+            parts, last = fe.text(n).replace(" ", "").split("."), n.child_by_field_name("name")
+            if all(parts) and last is not None:
+                out.append((tuple(parts), fe.span(last)))
+            continue
+        if t == "type_query":                                # `typeof x` names a value: still a use of x
+            x = n.named_children[0] if n.named_children else None
+            parts = fe.text(x).replace(" ", "").split(".") if x is not None and x.type in ("identifier", "member_expression") else []
+            if parts and all(p.isidentifier() for p in parts):
+                out.append((tuple(parts), fe.span(x)))
+            continue
+        if t in ("string", "template_string", "comment"):
+            continue
+        tp = n.child_by_field_name("type_parameters")
+        if tp is not None:
+            params = params | {fe.text(c.child_by_field_name("name")) for c in tp.named_children if c.type == "type_parameter" and c.child_by_field_name("name") is not None}
+        stack.extend((c, params) for c in n.named_children)
+    return out
+
+
 class TypeScriptFrontend(JavaScriptFrontend):
     lang = "typescript"
     grammar = Language(ts_grammar.language_typescript())
+
+    def lower(self) -> ir.FileIR:
+        f = JavaScriptFrontend.lower(self)
+        f.type_uses = type_uses(self)
+        return f
 
 
 class TSXFrontend(JavaScriptFrontend):
     lang = "typescript"
     grammar = Language(ts_grammar.language_tsx())
+    lower = TypeScriptFrontend.lower
 
 
 FUNCTION_EXPRS = {"arrow_function", "function_expression", "generator_function", "function"}

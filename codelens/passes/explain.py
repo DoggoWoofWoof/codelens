@@ -455,6 +455,8 @@ class Explainer:
 
     def c_text(self, name, args, d):
         """printf, scanf and their relatives: the % marks are filled in, so nobody has to count them."""
+        if name == "malloc" and len(args) == 1 and isinstance(args[0], ir.Call) and ir.dotted(args[0].fn) == "sizeof" and len(args[0].args) == 1:
+            return f"fresh memory for one {self.phrase(args[0].args[0], d + 1)}"     # malloc(sizeof(node)): room for one node
         m = re.fullmatch(r"(f|s|sn)?(printf|scanf)", name)
         if not m:
             return None

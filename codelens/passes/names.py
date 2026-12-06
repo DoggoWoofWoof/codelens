@@ -146,6 +146,7 @@ class NamePass:
         self._inner: dict = {}
         self._by_sid: dict = {}
         self._later: Optional[list] = None   # function bodies waiting for the code around them to be read
+        self._then_import: dict = {}         # id(function) -> the module `import("x").then(...)` hands it
 
     # -------------------------------------------------------------- utilities
 
@@ -221,6 +222,28 @@ class NamePass:
             return ""
         text = "\n".join(ln.strip() for ln in self.lines[span[0] - 1:span[2]])
         return hashlib.blake2b(text.encode("utf-8", "replace"), digest_size=6).hexdigest()
+
+    def hint_sites(self, text, env, span):
+        """Python `x: Table`, `-> list[Row]`, `"Batch"`: each class or alias a type hint names is used where the hint is."""
+        if not text or text.startswith("wraps:"):
+            return
+        for m in _HINT_NAME.finditer(text):
+            head, *rest = m.group(0).split(".")
+            b = env.lookup(head)
+            if head in PRIMITIVES or b is None or b.ref is None or b.kind in ("param", "external"):
+                continue
+            self.site(env, "ref", b.ref, span, head)            # `Role.ADMIN`: Role is used, and so is ADMIN
+            ref = b.ref
+            for x in rest:
+                ref = ("attr", ref, x)
+            if rest:
+                self.site(env, "ref", ref, span, rest[-1])
+
+    def hoisted(self, b, env, kind, span, name):
+        """`printHelp()` at the top of a script, above `function printHelp()`: the name is declared already but its
+        symbol is made only when the declaration is read, so the link is made once the scope has been read."""
+        if b is not None and b.ref is None and b.kind in ("function", "class") and not self.py and self._later is not None:
+            self._later.append(lambda: self.site(env, kind, b.ref, span, name))
 
     def site(self, env, kind, ref, span, name):
         if ref is None:
@@ -452,8 +475,37 @@ class NamePass:
             elif name not in info.base_names:
                 info.bases.append(r)
                 info.base_names.append(name)
+        if self.file.type_uses:
+            self.type_sites(env)
         self.facts.symbols.sort(key=lambda s: (s.kind != "module", s.span[0], s.span[1]))
         return self.facts
+
+    def type_sites(self, env):
+        """A type named in the code is a use of it: `body: Body` in a function's parameters means the function uses
+        `Body`. Each use goes under the innermost definition around it, found in one sweep down the file."""
+        syms = sorted((s for s in self.facts.symbols if s.kind != "module"), key=lambda s: (s.span[0], s.span[1], -s.span[2], -s.span[3]))
+        open_, i = [], 0
+        loose = self.file.lang in ("c", "java")             # names from other files arrive by include or package
+        for parts, sp in sorted(self.file.type_uses, key=lambda u: u[1]):
+            tag = self.file.lang == "c" and parts[0].startswith("struct ")           # c `struct x`: only a struct, union or enum is called x there
+            head = parts[0][7:] if tag else parts[0]
+            b = env.names.get(head)
+            if b is None and loose:
+                b = self.use(env, head, sp)                      # from an included header
+            if b is None or b.ref is None or b.kind == "external" and not loose or tag and b.kind not in ("class", "external"):
+                continue
+            here = (sp[0], sp[1])
+            while i < len(syms) and (syms[i].span[0], syms[i].span[1]) <= here:
+                while open_ and (open_[-1].span[2], open_[-1].span[3]) < (syms[i].span[0], syms[i].span[1]):
+                    open_.pop()
+                open_.append(syms[i])
+                i += 1
+            while open_ and (open_[-1].span[2], open_[-1].span[3]) < here:
+                open_.pop()
+            ref = b.ref
+            for p in parts[1:]:
+                ref = ("attr", ref, p)
+            self.site(Env(None, "module", open_[-1].id if open_ else self.module_sid), "ref", ref, sp, parts[-1] if len(parts) > 1 else head)
 
     def _import(self, s, env):
         names = [n for n, _, _ in s.names]
@@ -529,7 +581,7 @@ class NamePass:
                     owner = self._by_sid.get(env.owner)
                     if owner is not None and owner.ret_type is None:
                         r = self.ref(s.x, env)
-                        if r and r[0] in ("inst", "ret"):
+                        if r and r[0] in ("inst", "ret", "imp"):
                             owner.ret_type = r
         elif isinstance(s, ir.Try):
             self.block(s.body, env)
@@ -659,6 +711,8 @@ class NamePass:
         elif s.type and (ref is None or ref[0] == "ret"):
             ref = self.type_ref(s.type, env) or ref
         here = self.seq and bool(s.decl) and env.kind not in ("module", "class")
+        if self.py and s.type:
+            self.hint_sites(s.type, env, s.targets[0].span if s.targets else s.span)
         if module_level and name and (s.decl or self.py) and s.op == "=" and name not in ("default",) \
                 and not (ref and ref[0] == "imp"):
             if env.lookup(name) is None or env.lookup(name).ref is None:
@@ -692,6 +746,10 @@ class NamePass:
             if isinstance(t, ir.DictPat) and value is not None:
                 mod = _required(value)
                 self._pattern_refs(t, env, ("imp", 0, mod, "") if mod else ref, cjs=bool(mod))
+            elif isinstance(t, ir.TupleLit) and value is not None:
+                for x, mod in zip(t.items, _required_all(value)):
+                    if isinstance(x, ir.DictPat) and mod:
+                        self._pattern_refs(x, env, ("imp", 0, mod, ""), cjs=True)
             if here and self.file.lang == "rust":            # `let x = x.trim()`: a new x, not the old one changed
                 for x in ir.target_names(t):
                     env.names.pop(x.id, None)
@@ -804,6 +862,16 @@ class NamePass:
             for x in ir.walk(p.target):
                 if isinstance(x, ir.DefaultPat):
                     self.expr(x.default, outer)
+        if self.py:
+            for p in fn.params:
+                self.hint_sites(p.type, fenv, p.span)
+            self.hint_sites(fn.returns, fenv, fn.name_span)
+        mod = self._then_import.pop(id(fn), "")
+        if mod and fn.params and isinstance(fn.params[0].target, ir.DictPat):       # import("./x").then(({ fn }) => ...)
+            for key, x in fn.params[0].target.items:
+                b = fenv.names.get(x.id) if isinstance(x, ir.Name) else None
+                if b is not None:
+                    b.kind, b.ref = "local", ("imp", 0, mod, key)
         self.declare(fn.body, fenv)
         saved, self._later = self._later, []
         for s in fn.body:
@@ -818,6 +886,10 @@ class NamePass:
         self.facts.classes[sym.id] = info
         self.bind(env, c.name, "class", span=c.name_span, ref=("sym", sym.id))
         env.lookup(c.name).ref = ("sym", sym.id)
+        if self.file.lang == "c" and env.kind == "module":   # `struct x` by its tag; enum constants stand for their enum
+            for x in ([c.aka] if c.aka else []) + [x.id for s in c.body if c.kind == "enum" and isinstance(s, ir.Assign)
+                                                   for t in s.targets for x in ir.target_names(t)]:
+                self.bind(env, x, "class", ref=("sym", sym.id))
         for b in c.bases:
             info.bases.append(self.ref(b, env))
             info.base_names.append(ir.dotted(b) or (ir.dotted(b.fn) if isinstance(b, ir.Call) else "") or "?")
@@ -847,17 +919,23 @@ class NamePass:
             return
         if isinstance(e, ir.Name):
             b = self.use(env, e.id, e.span)
-            if b.ref and (b.kind in ("function", "import", "class") or self.seq and b.kind == "external"):
+            self.hoisted(b, env, "ref", e.span, e.id)
+            if b.ref and (b.kind in ("function", "import", "class") or self.seq and b.kind == "external"
+                          or b.kind == "local" and b.ref[0] == "imp" and b.ref[3] not in ("", "*cjs")
+                          or b.kind == "external" and self.file.lang == "c"
+                          or b.kind in ("local", "global") and b.ref[0] == "sym" and b.owner == self.module_sid):
                 self.site(env, "ref", b.ref, e.span, e.id)
             return
         if isinstance(e, ir.Attr):
             if not self.not_function(e, env):
                 self.expr(e.obj, env)
             r = self.ref(e, env)
-            if r and r[1] is not None and r[1][0] in (("inst", "imp", "sym", "ret", "attr", "item", "nth", "at", "many") if self.seq else ("inst", "imp", "sym")):
+            if r and r[1] is not None and r[1][0] in (("inst", "imp", "sym", "ret", "attr", "item", "nth", "at", "many") if self.seq else ("inst", "imp", "sym", "attr", "ret")):
                 self.site(env, "ref", r, e.name_span, e.name)
             return
         if isinstance(e, ir.Call):
+            if isinstance(e.fn, ir.Attr) and e.fn.name == "then" and e.args and isinstance(e.args[0], ir.Lambda) and _required(e.fn.obj):
+                self._then_import[id(e.args[0].fn)] = _required(e.fn.obj)
             r = self.ref(e.fn, env)
             name = e.fn.name if isinstance(e.fn, ir.Attr) else e.fn.id if isinstance(e.fn, ir.Name) else ""
             if isinstance(e.fn, ir.Name) and e.fn.id == "super" and self.py:
@@ -866,6 +944,8 @@ class NamePass:
                 nspan = e.fn.name_span if isinstance(e.fn, ir.Attr) else e.fn.span
                 if r is not None:
                     self.site(env, "new" if e.is_new else "call", r, nspan, name)
+                elif isinstance(e.fn, ir.Name):
+                    self.hoisted(env.lookup(e.fn.id), env, "new" if e.is_new else "call", nspan, name)
                 tag = e.args[0] if e.args and self.file.lang in ("javascript", "typescript") and (
                     isinstance(e.fn, ir.Attr) and name == "createElement" and isinstance(e.fn.obj, ir.Name) and e.fn.obj.id == "React"
                     or isinstance(e.fn, ir.Name) and name in ("createElement", "jsx", "jsxs", "jsxDEV", "_jsx", "_jsxs")) else None
@@ -1029,6 +1109,18 @@ def _required(e):
             and isinstance(e.args[0], ir.Const) and isinstance(e.args[0].value, str):
         return e.args[0].value
     return ""
+
+
+_HINT_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+
+
+def _required_all(e) -> list:
+    """`await Promise.all([import("./x"), import("./y")])`: the module each place in the answer comes from."""
+    if isinstance(e, ir.Await):
+        e = e.x
+    if isinstance(e, ir.Call) and ir.dotted(e.fn) == "Promise.all" and e.args and isinstance(e.args[0], (ir.ListLit, ir.TupleLit)):
+        return [_required(x) for x in e.args[0].items]
+    return []
 
 
 def _lazy_import(e):

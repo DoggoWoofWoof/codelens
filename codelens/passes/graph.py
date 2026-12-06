@@ -309,6 +309,9 @@ def fields_of(project, d, cls, info) -> list:
     return list(rows.values()) + [{"name": f, "span": None, "type": "", "value": ""} for f in info.fields if f not in rows]
 
 
+SHOWN = 300                                                  # users (or used parts) sent to a page; counts are of all of them
+
+
 def about_symbol(project, sid) -> dict | None:
     """The card for one function or class."""
     lk = project.linker
@@ -322,14 +325,17 @@ def about_symbol(project, sid) -> dict | None:
         say = say_of(project, d, s)
         concepts = [{**card(c), "span": sp} for c, sp in detect(project, d, s, fn)]
 
-    def side(table, get):
+    def side(table, get, key=None):
         out, seen = [], {}
-        for e in table.get(sid, ()):
+        for e in table.get(key or sid, ()):
             o = lk.symbols.get(get(e))
             if o is None:
                 continue
             if o.id in seen:
-                seen[o.id]["times"] += 1
+                x = seen[o.id]
+                x["times"] += 1
+                if x["how"] == "ref" and e.kind != "ref":          # calls or makes it as well as naming it: say the stronger
+                    x.update(how=e.kind, conf=e.conf, use={"path": lk.symbols[e.src].path, "span": e.span})
                 continue
             x = seen[o.id] = {**short(project, o), "how": e.kind, "conf": e.conf, "use": {"path": lk.symbols[e.src].path, "span": e.span}, "times": 1, "test": is_test(o.path)}
             if o.kind == "module":
@@ -337,17 +343,117 @@ def about_symbol(project, sid) -> dict | None:
             out.append(x)
         return out
     out = {**short(project, s), "doc": plain_doc(s.doc)[:3000], "say": say, "signature": signature(s, s.lang, d) if s.kind in ("function", "method", "component", "hook") else "", "async": s.is_async, "decorators": s.decorators[:6], "lines": s.span[2] - s.span[0] + 1, "hash": s.hash,
-           "params": [{"name": p[0], "type": p[1] if len(p) > 1 else ""} for p in s.params], "returns": s.returns, "callers": side(lk.inc, lambda e: e.src)[:80], "callees": side(lk.out, lambda e: e.dst)[:80], "libraries": sorted(lk.external.get(sid, ()))[:30],
+           "params": [{"name": p[0], "type": p[1] if len(p) > 1 else ""} for p in s.params], "returns": s.returns, "callers": side(lk.inc, lambda e: e.src), "callees": side(lk.out, lambda e: e.dst), "libraries": sorted(lk.external.get(sid, ()))[:30],
            "concepts": concepts, "routes": [{"id": i, "method": r.method, "path": r.path} for i, r in enumerate(project.web.routes) if r.handler == sid], "owner": short(project, lk.symbols[s.cls]) if s.cls in lk.symbols else None}
     c = lk.classes.get(sid)
     if c is not None:
-        out["members"] = [{**short(project, lk.symbols[m]), "say": say_of(project, d, lk.symbols[m])} for m in c.members.values() if m in lk.symbols]
+        out["members"] = [{**short(project, lk.symbols[m]), "say": say_of(project, d, lk.symbols[m]), "decorators": lk.symbols[m].decorators[:4]} for m in c.members.values() if m in lk.symbols]
         out["fields"] = fields_of(project, d, fn, c)[:60]
         above = lk.ancestors(sid)
         above += [a for a, fit in lk.fits.items() if sid in fit and a not in above]               # go: having the methods is enough
         out["bases"] = [short(project, lk.symbols[a]) if a in lk.symbols else {"name": a.split(".")[-1], "sid": "", "qual": a} for a in above][:12]
-        out["children"] = [short(project, lk.symbols[k]) for k in dict.fromkeys([*(k for k in lk.classes if k != sid and sid in lk.ancestors(k)), *lk.fits.get(sid, ())])][:30]
+        kids = [k for k in dict.fromkeys([*(k for k in lk.classes if k != sid and sid in lk.ancestors(k)), *lk.fits.get(sid, ())]) if k in lk.symbols]
+        out["children"] = [short(project, lk.symbols[k]) for k in kids][:30]
+        ctor = c.members.get("__init__") or c.members.get("constructor") or c.members.get(s.name)
+        inside = lambda o: o.id == sid or o.path == s.path and o.span[:2] >= s.span[:2] and o.span[2:] <= s.span[2:]   # its own code
+        if ctor in lk.symbols and ctor != sid:          # `Row(1)` links to Row.__init__: whoever makes a Row uses Row
+            known = {x["sid"] for x in out["callers"]}
+            for x in side(lk.inc, lambda e: e.src, ctor):
+                if x["sid"] not in known and not inside(lk.symbols[x["sid"]]):
+                    out["callers"].append(x)
+        known = {x["sid"] for x in out["callers"]}
+        for m in c.members.values():                     # Factory.make(): using a part of a class from outside uses the class
+            if m == ctor or m not in lk.symbols:
+                continue
+            for x in side(lk.inc, lambda e: e.src, m):
+                if x["sid"] not in known and not inside(lk.symbols[x["sid"]]):
+                    out["callers"].append({**x, "how": "part", "part": lk.symbols[m].name})
+                    known.add(x["sid"])
+        known = {x["sid"] for x in out["callers"]}
+        for k in kids:                                   # built on it: a use as well, even with no line that calls it
+            o = lk.symbols[k]
+            if k not in known:
+                out["callers"].append({**short(project, o), "how": "base", "conf": 2, "use": {"path": o.path, "span": o.name_span},
+                                       "times": 1, "test": is_test(o.path)})
+        f = project.facts.get(s.path)
+        if s.lang == "c" and s.kind in ("struct", "enum") and f is not None:   # `struct { ... } jobs[8];`: jobs is made in its shape
+            known = {x["sid"] for x in out["callers"]}
+            for v in f.symbols:
+                if v.kind == "variable" and v.id not in known and v.span[:2] <= s.span[:2] and v.span[2:] >= s.span[2:]:
+                    out["callers"].append({**short(project, v), "how": "shape", "conf": 2, "use": {"path": v.path, "span": v.name_span},
+                                           "times": 1, "test": is_test(v.path)})
+    for k in ("callers", "callees"):                    # counted whole, sent in part
+        out[k + "_all"], out[k + "_files"] = len(out[k]), len({x["path"] for x in out[k]})
+        out[k] = out[k][:SHOWN]
+    if s.kind not in ("function", "method", "component", "hook", "module"):
+        macro = s.lang == "c" and s.kind == "variable" and d is not None and 0 < s.span[0] <= len(d.lines) \
+            and d.lines[s.span[0] - 1].lstrip().startswith("#")
+        out["signature"] = out["signature"] or (macro_value(d, s) if macro else defined_as(d, s))
+        if not out["signature"] and s.lang == "c" and s.kind == "type" and d is not None and 0 < s.name_span[0] <= len(d.lines):
+            m = re.search(r"\btypedef\s+([^()]+?)\s*$", d.lines[s.name_span[0] - 1][:s.name_span[1]])
+            out["signature"] = f" = {m.group(1)}" if m else ""             # typedef struct bag holder: holder = struct bag
+        f = project.facts.get(s.path)
+        out["say"] = out["say"] or about_thing(s, out, None if f is None or f.lang not in ("javascript", "typescript") else s.name in f.exports, macro)
     return out
+
+
+def defined_as(d, s) -> str:
+    """What follows the name where a value or a type is defined, on one line: ` = "x"`, `: Shape = {…}`, `<T> = …`."""
+    sp = s.name_span
+    if d is None or not sp or len(sp) < 4 or not 0 < sp[2] <= len(d.lines):
+        return ""
+    end = min(s.span[2], sp[2] + 6, len(d.lines))
+    text = re.sub(r"\s+", " ", " ".join([d.lines[sp[2] - 1][sp[3]:], *d.lines[sp[2]:end]])).strip().rstrip(";,").strip()
+    if not text.startswith(("=", ":", "<")) or text.startswith("::"):
+        return ""
+    return (" " if text[0] == "=" else "") + (text if len(text) <= 100 else text[:99].rstrip() + "…")
+
+
+def macro_value(d, s) -> str:
+    """C `#define LIMIT 64`: what the name stands for, ` 64`, with lines that end in a backslash joined on."""
+    sp = s.name_span
+    if not sp or len(sp) < 4 or not 0 < sp[2] <= len(d.lines):
+        return ""
+    parts, i = [d.lines[sp[2] - 1][sp[3]:]], sp[2]
+    while parts[-1].rstrip().endswith("\\") and i < len(d.lines) and len(parts) < 6:
+        parts[-1] = parts[-1].rstrip()[:-1]
+        parts.append(d.lines[i])
+        i += 1
+    text = re.sub(r"\s+", " ", " ".join(parts)).strip()
+    return " " + (text if len(text) <= 100 else text[:99].rstrip() + "…") if text else ""
+
+
+def about_thing(s, out, exported=None, macro=False) -> str:
+    """A sentence for something that is not a function: what kind of thing it is, then how much of the code uses it."""
+    def n(k, one, many=""):
+        return f"{k} {one if k == 1 else many or one + 's'}"
+    fields, members, name = len(out.get("fields") or ()), len(out.get("members") or ()), f"`{s.name}`"
+    if macro and not out.get("signature") and s.path.endswith((".h", ".hpp")) and re.search(r"(_H|_HPP|_INCLUDED)_*$", s.name):
+        return "A marker the header sets so the compiler reads it only once, however many files include it."
+    if s.kind == "variable" and macro:
+        v = (out.get("signature") or "").strip().replace("`", "'")
+        head = f"A #define: before the code is compiled, each place that writes {name} gets `{v}` instead." if v else \
+            f"A #define with no value: the code asks whether {name} is set (`#ifdef {s.name}`) to choose what gets compiled."
+    elif s.kind == "variable":
+        head = f"An object kept under one name, holding {n(members, 'function')}." if members else \
+            "A value kept under one name at the top of its file" + (", which other files can import." if exported else ", for the code in that file." if exported is False else ".")
+    elif s.kind == "interface":
+        head = f"A data shape: what an object must have to be used as a {name}" + (f", {n(fields, 'field')} in all." if fields else ".")
+    elif s.kind == "type":
+        head = f"A data shape with {n(fields, 'field')}." if fields else f"Another name for a type, so the code can write {name} instead of spelling the type out."
+    elif s.kind == "enum":
+        head = f"A fixed list of {n(fields, 'choice')}." if fields else "A fixed list of choices."
+    elif s.kind == "struct":
+        head = f"A data shape with {n(fields, 'field')}." if fields else "A data shape."
+    elif s.kind == "class":
+        head = f"A class: {n(members, 'thing')} it can do" + (f", and {n(fields, 'value')} it keeps." if fields else ".")
+    else:
+        return ""
+    users = out.get("callers_all", len(out.get("callers") or []))
+    files = out.get("callers_files", len({u.get("path") for u in out.get("callers") or []}))
+    if not users:
+        return head + " Nothing else in this repository uses it."
+    return head + f" {n(users, 'part')} of the code {'uses' if users == 1 else 'use'} it, in {n(files, 'file')}."
 
 
 # --------------------------------------------------------------------------------- search

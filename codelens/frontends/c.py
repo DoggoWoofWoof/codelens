@@ -4,6 +4,11 @@ from __future__ import annotations
 import tree_sitter_c as grammar
 from tree_sitter import Language
 
+try:
+    from tree_sitter import Query, QueryCursor
+except ImportError:                                          # the browser's stand-in has no queries: walk the tree instead
+    Query = QueryCursor = None
+
 from .. import ir
 from .base import CFamily, clean_comment, unescape
 
@@ -96,11 +101,14 @@ class CFrontend(CFamily):
             out += self.stmts(t)
             base = self.text(self.field(t, "name"))
         ds = self.fields(n, "declarator")
+        extern = decl != "field" and any(c.type == "storage_class_specifier" and self.text(c) == "extern" for c in self.kids(n))
         for d in ds:
             v = self.field(d, "value") if d.type == "init_declarator" else None
             name, suf, size = self.unwrap(self.field(d, "declarator") if d.type == "init_declarator" else d)
-            if name is None or (suf.endswith("()") and v is None and "*" not in suf):
-                continue              # a function prototype
+            if name is None or suf.endswith("()") and v is None:
+                continue              # a function prototype: `char *f(int);` says what f takes, f is elsewhere
+            if extern and v is None:
+                continue              # `extern int x;`: x is made in another file
             sp = self.span(n) if len(ds) == 1 else self.span(d)
             val = self.opt(v)
             if val is None and size and decl != "field":
@@ -152,8 +160,99 @@ class CFrontend(CFamily):
             name, _, _ = self.unwrap(self.field(n, "declarator"))
             c = self._struct(t, name, "enum" if t.type == "enum_specifier" else "struct")
             c.span, c.doc = self.span(n), self.doc_above(n)
+            tag = self.text(self.field(t, "name"))
+            if tag and name is not None and tag != self.text(name):
+                c.aka = tag
             return c
-        return []
+        out = []
+        for d in self.fields(n, "declarator"):
+            name, _, _ = self.unwrap(d)
+            if name is None or t is not None and t.type in ("struct_specifier", "union_specifier", "enum_specifier") \
+                    and self.text(self.field(t, "name")) == self.text(name):
+                continue                      # typedef struct dict dict: the struct's own name again
+            out.append(ir.Class(self.span(n), self.text(name), [], [], name_span=self.span(name), kind="type", doc=self.doc_above(n)))
+        return out
+
+    def lower(self):
+        f = super().lower()
+        f.type_uses = self.type_uses()
+        return f
+
+    def walk_uses(self) -> dict:
+        """The nodes the type-uses query captures, in the same order, found by walking the tree (for the browser)."""
+        got = {"t": [], "made": [], "tag": [], "ifdef": [], "test": []}
+        stack = [self.tree.root_node]
+        while stack:
+            n = stack.pop()
+            k = n.type
+            if k == "type_identifier":
+                got["t"].append(n)
+            elif k == "type_definition":
+                got["made"] += [x for x in n.children_by_field_name("declarator") if x.is_named]
+            elif k in ("struct_specifier", "union_specifier", "enum_specifier"):
+                x = n.child_by_field_name("name")
+                if x is not None and x.is_named:
+                    got["tag"].append(x)
+            elif k == "preproc_ifdef":
+                x = n.child_by_field_name("name")
+                if x is not None and x.type == "identifier":
+                    got["ifdef"].append(x)
+            elif k in ("preproc_if", "preproc_elif", "array_declarator"):
+                x = n.child_by_field_name("size" if k == "array_declarator" else "condition")
+                if x is not None and x.is_named:
+                    got["test"].append(x)
+            stack.extend(reversed(n.children))
+        return got
+
+    _USES = None
+
+    def type_uses(self) -> list:
+        """Each struct, union, enum or typedef named as a type: `node_t *n`, `struct list *l`, `sizeof(header_t)`.
+        Not the names being made (`typedef ... node_t;`, `struct list {`). Also each name a #if, #elif, #ifdef or
+        #ifndef tests, and each name in an array's size (`char buf[BUF_LEN]`): the statements leave those out.
+        A header guard (`#ifndef LIST_H` then `#define LIST_H`) is not a use. Found by one query, which runs in C;
+        in the browser, which has no queries, by walking the tree."""
+        if Query is None:
+            got = self.walk_uses()
+        else:
+            if CFrontend._USES is None:
+                CFrontend._USES = Query(self.grammar, """
+                    (type_identifier) @t
+                    (type_definition declarator: (_) @made)
+                    (struct_specifier name: (_) @tag)
+                    (union_specifier name: (_) @tag)
+                    (enum_specifier name: (_) @tag)
+                    (preproc_ifdef name: (identifier) @ifdef)
+                    (preproc_if condition: (_) @test)
+                    (preproc_elif condition: (_) @test)
+                    (array_declarator size: (_) @test)""")
+            got = QueryCursor(CFrontend._USES).captures(self.tree.root_node)
+        got = {k: sorted(v, key=lambda n: (n.start_byte, -n.end_byte)) for k, v in got.items()}   # one order both ways
+        out, skip = [], set()
+        for d in got.get("made", ()):
+            name, _, _ = self.unwrap(d)
+            if name is not None:
+                skip.add(name.start_byte)
+        for name in got.get("tag", ()):
+            skip.add(name.start_byte)
+            if name.parent.child_by_field_name("body") is None:
+                out.append((("struct " + self.text(name),), self.span(name)))
+        for n in got.get("t", ()):
+            if n.start_byte not in skip:
+                out.append(((self.text(n),), self.span(n)))
+        for name in got.get("ifdef", ()):
+            after = [c for c in name.parent.named_children if c.start_byte > name.start_byte][:1]
+            if not (after and after[0].type == "preproc_def" and self.text(self.field(after[0], "name")) == self.text(name)):
+                out.append(((self.text(name),), self.span(name)))
+        for part in got.get("test", ()):
+            todo = [part]
+            while todo:
+                x = todo.pop()
+                if x.type == "identifier":
+                    out.append(((self.text(x),), self.span(x)))
+                elif x.type not in ("string_literal", "char_literal"):
+                    todo.extend(x.named_children)
+        return out
 
     def s_switch_statement(self, n):
         cases = []
@@ -199,6 +298,9 @@ class CFrontend(CFamily):
     def x_sizeof_expression(self, n):
         sp = self.span(n)
         inner = self.field(n, "value") or self.field(n, "type")
+        one = inner.named_children if inner is not None and inner.type == "parenthesized_expression" else []
+        if len(one) == 1 and one[0].type == "identifier":           # sizeof(entry): a type or a value, found like any name
+            return ir.Call(sp, ir.Name(sp, "sizeof"), [self.name_node(one[0])], [])
         return ir.Call(sp, ir.Name(sp, "sizeof"), [ir.Raw(sp, self.text(inner).strip("()"))], [])
 
     def x_initializer_list(self, n):

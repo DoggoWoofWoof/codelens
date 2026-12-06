@@ -353,6 +353,7 @@ class Class(Node):
     kind: str = "class"          # class interface struct enum type
     kwargs: list = field(default_factory=list)
     sid: str = ""
+    aka: str = ""                # c: the struct's own tag when a typedef gives it another name
 
 
 @dataclass(slots=True)
@@ -382,6 +383,7 @@ class FileIR:
     package: str = ""                                 # java and go package
     doc: str = ""                                     # what the file says about itself at the top
     impls: list = field(default_factory=list)         # rust: [(type name, trait expression)]
+    type_uses: list = field(default_factory=list)     # typescript, c, java: [(("Scope",) or ("ns", "Scope"), span)], each type named; c tags as ("struct x",), and macros #if tests or arrays are sized by
 
 
 # -------------------------------------------------------------------- walking

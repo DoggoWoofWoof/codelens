@@ -52,6 +52,8 @@ class Linker:
         self.modules = modules or {}     # go: module path -> folder, from go.mod
         self.crates = crates or {}       # rust: crate name -> folder, from Cargo.toml
         self.files = set(facts)
+        self._c_mods, self._c_reached, self._c_tails = {}, {}, None   # c: #include lookups, done once each
+        self._calls = {}                                     # class -> what calling one of its objects runs
         self.dirs = {posixpath.dirname(p) for p in facts}
         for d in list(self.dirs):
             while d:
@@ -62,6 +64,7 @@ class Linker:
         self.method_index = defaultdict(list)
         self.class_index = defaultdict(list)
         self.c_functions = defaultdict(list)
+        self.c_values = defaultdict(list)                   # c: top-level values made in a .c file, by name
         self.py_index = defaultdict(list)
         self.macros = defaultdict(list)                      # rust: "name!" -> symbols
         for path, f in facts.items():
@@ -75,14 +78,22 @@ class Linker:
                     self.macros[s.name].append(s.id)
                 if f.lang == "c" and s.kind == "function":
                     self.c_functions[s.name].append(s.id)
+                if f.lang == "c" and s.kind == "variable" and not s.parent and path.endswith(".c"):
+                    self.c_values[s.name].append(s.id)
             self.classes.update(f.classes)
             if f.lang == "python":
                 self._index_python(path)
+        twins = defaultdict(list)                            # f, f#2, f#3: made more than once in one place
+        for sid, s in self.symbols.items():
+            if s.kind in ("function", "class", "struct", "enum", "type", "interface") and not s.cls:
+                twins[sid.split("#")[0]].append(sid)
+        self.twins = {k: v for k, v in twins.items() if len(v) > 1}
         self.folders = defaultdict(list)                     # go: folder -> its files
         for path, f in facts.items():
             if f.lang == "go":
                 self.folders[posixpath.dirname(path)].append(path)
         self._memo: dict = {}
+        self.keep_var = False                                # stop at a constant, not at what it holds
         self.child, self.parent = {}, {}                     # rust: (file, module name) -> file, and back
         self._found: dict = {}
         self._walked: set = set()
@@ -91,6 +102,7 @@ class Linker:
         self._join_types()
         self.out: dict[str, list] = defaultdict(list)
         self.inc: dict[str, list] = defaultdict(list)
+        self.linked: set = set()                             # (from, to) for every link, to skip repeats quickly
         self.external: dict[str, set] = defaultdict(set)     # owner sid -> {"torch.cat", ...}
         self.file_imports: dict[str, dict] = {}              # path -> {path: [names]}
         self.package_use = defaultdict(set)                  # external package -> files
@@ -153,11 +165,12 @@ class Linker:
         if lang == "java":
             return ("ext", module)
         if lang == "c":
-            for cand in (posixpath.normpath(posixpath.join(here, module)), module):
-                if cand in self.files:
-                    return ("module", cand)
-            hits = [p for p in self.files if p.endswith("/" + module)] if level else []
-            return ("module", min(hits, key=len)) if hits else ("ext", module)
+            key = (level, module, here)
+            got = self._c_mods.get(key)
+            if got is None:
+                got = self._c_module(level, module, here)
+                self._c_mods[key] = got
+            return got
         if lang == "go":
             return self._go_package(module, here)
         if lang == "rust":
@@ -366,7 +379,7 @@ class Linker:
     def resolve(self, ref, path, depth=0):
         if ref is None or depth > 14:
             return None
-        key = (ref, path)
+        key = (ref, path, self.keep_var)
         if key in self._memo:
             return self._memo[key]
         self._memo[key] = None           # breaks cycles
@@ -417,10 +430,10 @@ class Linker:
         if kind == "attr":
             base = self.resolve(ref[1], path, d) if ref[1] is not None else None
             if base is None:
-                return self._guess(ref[2])
+                return self._guess(ref[2], lang)
             t = self.member(base, ref[2], d)
             if t is None and base[0] in ("var",):
-                return self._guess(ref[2])
+                return self._guess(ref[2], lang)
             return t
         if kind == "inst":
             b = self.resolve(ref[1], path, d)
@@ -490,6 +503,8 @@ class Linker:
         if s.kind in CLASS_KINDS:
             return ("class", sid, 2)
         if s.kind == "variable":
+            if self.keep_var:
+                return ("var", sid, 2)
             if sid in self.classes:
                 return ("inst", sid, 2)
             t = self.resolve(s.ref, s.path, d) if s.ref and s.ref != ("sym", sid) else None
@@ -497,11 +512,16 @@ class Linker:
         return None
 
     def _global(self, name, path, lang):
-        if lang == "c":
-            hits = self.c_functions.get(name)
-            if hits:
-                same = [h for h in hits if posixpath.dirname(h.split("::")[0]) == posixpath.dirname(path)]
-                return ("fn", (same or hits)[0], 2 if len(hits) == 1 or same else 0)
+        if lang == "c":                                      # not in the headers it includes: a function, value or type made elsewhere
+            here = posixpath.dirname(path)
+            for kind, hits in (("fn", self.c_functions.get(name, ())), ("var", self.c_values.get(name, ())),
+                               ("class", [h for h in self.class_index.get(name, ()) if self.symbols[h].lang == "c"])):
+                same = [h for h in hits if posixpath.dirname(h.split("::")[0]) == here]
+                if not hits or kind == "var" and len(hits) > 1 and not same:
+                    continue
+                if kind == "var":
+                    return self._symbol((same or hits)[0], 0)
+                return (kind, (same or hits)[0], 2 if len(hits) == 1 or same else 0)
         if lang == "java":
             return self._java_class(name, None, path)
         if lang == "go":
@@ -539,6 +559,39 @@ class Linker:
                 return ("class", h, 2)
         return ("class", hits[0], 1) if len(hits) == 1 and package is None else None
 
+    def _c_module(self, level, module, here):
+        for cand in (posixpath.normpath(posixpath.join(here, module)), module):
+            if cand in self.files:
+                return ("module", cand)
+        if self._c_tails is None:                            # file name -> the files that end in it
+            self._c_tails = defaultdict(list)
+            for p in self.files:
+                self._c_tails[p.rsplit("/", 1)[-1]].append(p)
+        hits = [p for p in self._c_tails.get(module.rsplit("/", 1)[-1], ()) if p.endswith("/" + module)] if level else []
+        return ("module", min(hits, key=len)) if hits else ("ext", module)
+
+    def _c_reach(self, path):
+        """The file and the headers it includes, and theirs, each once, in the order the compiler meets them."""
+        got = self._c_reached.get(path)
+        if got is None:
+            got, seen, todo = [], {path}, [(path, 0)]
+            while todo:
+                p, depth = todo.pop()
+                got.append(p)
+                if depth >= 14:
+                    continue
+                f = self.facts[p]
+                more = []
+                for level, module, names, _ in f.imports:
+                    if "*" in names:
+                        mod = self.module(level, module, p, f.lang)
+                        if mod[0] == "module" and mod[1] not in seen and mod[1] in self.facts:
+                            seen.add(mod[1])
+                            more.append((mod[1], depth + 1))
+                todo.extend(reversed(more))
+            self._c_reached[path] = got
+        return got
+
     def member_of_module(self, m, name, d):
         if m[0] == "dir" and m[1] in self.folders:
             return self._in_folder(m[1], name, d=d)
@@ -573,6 +626,12 @@ class Linker:
                     t = self.member_of_module(mod, name, d + 1)
                     if t:
                         return t
+            return None
+        if f.lang == "c":
+            for q in self._c_reach(path):
+                top = self.facts[q].top
+                if name in top:
+                    return self.resolve(top[name], q, d) or self._var(q, name)
             return None
         if name in f.top:
             return self.resolve(f.top[name], path, d) or self._var(path, name)
@@ -625,11 +684,25 @@ class Linker:
                     return r
         return None
 
-    def _guess(self, name):
+    def _called(self, cid):
+        """What runs when an object of this class is called like a function: its __call__, or for a PyTorch module
+        its forward, and for a Keras layer its call (the library's own __call__ runs those)."""
+        if cid not in self._calls:
+            r = self.class_member(cid, "__call__", 2, 0)
+            if r is None:
+                up = [a for a in self.ancestors(cid) if a not in self.symbols]
+                name = "forward" if any(a.startswith(("torch.", "pytorch_lightning.", "lightning.")) for a in up) else \
+                    "call" if any(a.startswith(("tensorflow.", "keras.", "tf_keras.")) for a in up) else None
+                r = self.class_member(cid, name, 2, 0) if name else None
+            self._calls[cid] = r[1] if r and r[0] == "fn" and r[1] in self.symbols else None
+        return self._calls[cid]
+
+    def _guess(self, name, lang):
         if name in COMMON or len(name) < 4:
             return None
         hits = self.method_index.get(name, ())
-        return ("fn", hits[0], 0) if len(hits) == 1 else None
+        same = lambda a, b: a == b or {a, b} <= {"javascript", "typescript"}   # a c field is not a python method
+        return ("fn", hits[0], 0) if len(hits) == 1 and same(self.symbols[hits[0]].lang, lang) else None
 
     def ancestors(self, cid, seen=None):
         """Every base class: local ones as symbol ids, others as dotted external names."""
@@ -678,16 +751,41 @@ class Linker:
             self.file_imports[path] = imps
             for s in f.sites:
                 self._site(s, path)
+        self._fixtures()
         for path, f in self.facts.items():
             if f.lang in ("java", "c", "go"):              # no explicit file imports there: use the calls
                 for s in f.symbols:
                     for e in self.out.get(s.id, ()):
                         other = e.dst.split("::")[0]
-                        if other != path:
+                        if other != path and e.conf > 0:            # a guess by name alone is not a sign the file is used
                             names = self.file_imports[path].setdefault(other, [])
                             nm = self.symbols[e.dst].name
                             if nm not in names:
                                 names.append(nm)
+
+    def _fixtures(self):
+        """pytest hands a test each fixture its parameters name, so `def test_x(db):` uses the fixture `db` from
+        its own file, or else from the nearest conftest.py in its folder or a folder above."""
+        made = defaultdict(dict)                             # file -> fixture name -> sid
+        for s in self.symbols.values():
+            if s.lang == "python" and s.kind in ("function", "method") and any(d.split(".")[-1] == "fixture" for d in s.decorators):
+                made[s.path][s.name] = s.id
+        if not made:
+            return
+        for s in self.symbols.values():
+            if s.lang != "python" or s.kind not in ("function", "method") or not s.params:
+                continue
+            for p in s.params:
+                name, at, conf = p[0], posixpath.dirname(s.path), 2
+                sid = made.get(s.path, {}).get(name)
+                while sid is None:
+                    conf = 1
+                    sid = made.get(posixpath.join(at, "conftest.py") if at else "conftest.py", {}).get(name)
+                    if not at:
+                        break
+                    at = posixpath.dirname(at)
+                if sid is not None and sid != s.id and (s.id, sid) not in self.linked:
+                    self.add_edge(Edge(s.id, sid, "ref", conf, s.name_span, name))
 
     def _rust_import(self, module, names, path, imps):
         m = self._rust_path(module, path)
@@ -704,6 +802,14 @@ class Linker:
                     imps.setdefault(f, []).extend([n] if n else [])
 
     def _site(self, s, path):
+        if s.ref[0] in ("sym", "imp", "star"):           # the name said is a constant: it is used here, whatever it holds
+            self.keep_var = True
+            try:
+                v = self.resolve(s.ref, path)
+            finally:
+                self.keep_var = False
+            if v is not None and v[0] == "var" and v[1] != s.owner and (s.owner, v[1]) not in self.linked:
+                self.add_edge(Edge(s.owner, v[1], "ref", v[2], s.span, s.name))
         t = self.resolve(s.ref, path)
         if t is None:
             return
@@ -719,20 +825,28 @@ class Linker:
         elif kind in ("fn", "class"):
             if ident == s.owner and s.kind == "ref":
                 return
-            if s.kind == "ref" and any(e.dst == ident for e in self.out.get(s.owner, ())):
+            if s.kind == "ref" and (s.owner, ident) in self.linked:
                 return
             self.add_edge(Edge(s.owner, ident, "call" if s.kind == "new" else s.kind, conf, s.span, s.name))
-        elif kind == "var" and s.kind == "ref":
-            self.add_edge(Edge(s.owner, ident, "ref", conf, s.span, s.name))
+            for other in self.twins.get(ident.split("#")[0], ()):   # which version exists depends on the code around them:
+                if other != ident and other != s.owner:              # only the name fits, so a guess, and walks keep to the first
+                    self.add_edge(Edge(s.owner, other, "call" if s.kind == "new" else s.kind, 0, s.span, s.name))
+        elif kind == "var" and (s.owner, ident) not in self.linked:
+            self.add_edge(Edge(s.owner, ident, "ref", conf, s.span, s.name))    # calling a constant that holds a function: it is used
         elif kind == "inst" and self.symbols[ident].lang == "rust" and self.symbols[ident].kind == "enum" and s.name in self.classes[ident].fields:
-            if s.kind != "ref" or not any(e.dst == ident for e in self.out.get(s.owner, ())):
+            if s.kind != "ref" or (s.owner, ident) not in self.linked:
                 self.add_edge(Edge(s.owner, ident, "new" if s.kind != "ref" else "ref", conf, s.span, s.name))
+        elif kind == "inst" and s.kind == "call" and self.symbols[ident].lang == "python":   # model(x): the object is called
+            m = self._called(ident)
+            if m is not None and m != s.owner:
+                self.add_edge(Edge(s.owner, m, "call", conf, s.span, s.name))
 
     def add_edge(self, e: Edge):
         if e.dst not in self.symbols:
             return
         self.out[e.src].append(e)
         self.inc[e.dst].append(e)
+        self.linked.add((e.src, e.dst))
 
 
 def package_name(module: str, lang: str) -> str:
