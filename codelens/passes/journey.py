@@ -19,7 +19,7 @@ from .context import CALLS
 from .explain import first_sentence
 from .layers import layers
 from .tour import is_test
-from .walk import Walk
+from .walk import REACT, Walk, drawing
 
 STEPS = 70          # steps in one journey: one action, short enough to keep in mind
 DEPTH = 10
@@ -30,6 +30,10 @@ LANG = {"python": "Python", "javascript": "JavaScript", "typescript": "TypeScrip
 
 def doors(p) -> list:
     return p.once("doors", lambda: Walk(p).doors)
+
+
+class MOUNT:                       # how React reaches a class component's own functions: it runs them itself, from no line of the program
+    kind, span = "mount", None
 
 
 RUNS_AT_ONCE = re.compile(r"^\}?\s*\)?\s*\(")
@@ -157,8 +161,24 @@ class Journey:
     def kids(self, run):
         got = self._kids.get(run)
         if got is None:
-            got = self._kids[run] = self.w.kids(run)
+            got = self._kids[run] = self.mount(run) if self.drawn(run) else self.w.kids(run)
         return got
+
+    def drawn(self, cls) -> bool:
+        """A class component: a JavaScript or TypeScript class with a `render`, which React runs to draw it."""
+        return cls in self.lk.classes and self.lang(self.lk.symbols[cls]) in ("javascript", "typescript") and any(m.name == "render" for m in self.w.members(cls))
+
+    def mount(self, cls) -> list:
+        """A class component React draws: React runs its constructor, then `render`, and `componentDidMount` once it is on
+        the screen, which is an action of its own."""
+        ms = {m.name: m for m in self.w.members(cls)}
+        out = []
+        for n in REACT:
+            if n in ms:
+                if n == "componentDidMount":
+                    self.w.when[(cls, ms[n].id)] = "once it is first on the screen"
+                out.append(("fn", ms[n].id, MOUNT))
+        return out
 
     def grow(self, most_depth, cap):
         """The steps, first call first, down to `most_depth` calls deep: at most `cap` of them."""
@@ -169,7 +189,9 @@ class Journey:
             kind, sid, parent, edge, depth = stack.pop()
             s = lk.symbols[sid]
             run = sid
-            if kind == "class":
+            if kind == "class" and edge is not None and edge.kind == "render" and self.drawn(sid):
+                run = sid                                       # drawn by React: its steps are what React runs, in order
+            elif kind == "class":
                 init = next((m for m in w.members(sid) if m.name in ("__init__", "constructor") or m.role == "constructor"), None)
                 run = init.id if init is not None else None
             elif s.kind == "module" and not w.kids(sid) and wrappers(self.p).get(s.path):
@@ -178,7 +200,7 @@ class Journey:
             here = lk.symbols[run] if run else s
             step = {"sid": sid, "run": run or "", "name": self.name(s), "kind": "class" if kind == "class" else s.kind, "path": here.path, "span": here.span,
                     "depth": depth, "from": self.name(ps) if ps is not None else "", "parent": parent or "", "how": edge.kind if edge is not None else ("script" if parent else ""),
-                    "line": {"path": ps.path, "span": edge.span} if edge is not None and ps is not None else None,
+                    "line": {"path": ps.path, "span": edge.span} if edge is not None and edge.span and ps is not None else None,
                     "lang": LANG.get(self.lang(here), self.lang(here)), "part": self.part(here), "later": "", "again": False, "deeper": 0}
             if ps is not None and self.lang(ps) != self.lang(here) and self.lang(ps) and self.lang(here):
                 step["cross"] = (f"from {LANG.get(self.lang(ps), self.lang(ps))} to {step['lang']}" + (", over the network" if step["how"] == "http" else ""))
@@ -217,6 +239,9 @@ class Journey:
             st["tools"] = [self.lk.symbols[x].name for x in self.w.tools.get(st["run"], ())[:6]] if st["run"] else []
             if st["later"]:
                 st["say"] = self.say(st["run"]) if st["run"] else ""
+            elif self.drawn(st["run"]):
+                c = self.lk.symbols[st["run"]]
+                st["say"] = first_sentence(c.doc, 180) or drawing(c, self.w.members(c.id))
             elif st["kind"] == "module" and st["run"] != st["sid"]:
                 st["say"] = self.say(st["sid"]) + " " + self.say(st["run"])
             elif not st["run"]:

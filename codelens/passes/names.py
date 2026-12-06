@@ -866,6 +866,11 @@ class NamePass:
                 nspan = e.fn.name_span if isinstance(e.fn, ir.Attr) else e.fn.span
                 if r is not None:
                     self.site(env, "new" if e.is_new else "call", r, nspan, name)
+                tag = e.args[0] if e.args and self.file.lang in ("javascript", "typescript") and (
+                    isinstance(e.fn, ir.Attr) and name == "createElement" and isinstance(e.fn.obj, ir.Name) and e.fn.obj.id == "React"
+                    or isinstance(e.fn, ir.Name) and name in ("createElement", "jsx", "jsxs", "jsxDEV", "_jsx", "_jsxs")) else None
+                if isinstance(tag, (ir.Name, ir.Attr)):          # `React.createElement(Shell, props)` is what `<Shell />` is made into: it draws `Shell`
+                    self.site(env, "render", self.ref(tag, env), tag.name_span if isinstance(tag, ir.Attr) else tag.span, tag.name if isinstance(tag, ir.Attr) else tag.id)
                 if isinstance(e.fn, ir.Attr):
                     self.expr(e.fn.obj, env)
                 elif isinstance(e.fn, ir.Name):

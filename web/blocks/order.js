@@ -153,7 +153,8 @@ export class OrderView {
         s.fields?.length > 0 && h("p.soft.small", "Each one keeps ", s.fields.map((f, i) => [i ? ", " : "", h("code", f)]), "."),
         when, here,
         s.members?.length > 0 && h("div.o-members", h("p.soft.small", s.auto > 0 ? `What it can do. ${s.auto === s.members.length ? "All of these are" : plural(s.auto, "of these is", "of these are")} run by Python itself, when code uses an operator or calls on a ${s.name}:` : "What it can do:"),
-          h("ul", s.members.map(m => h("li", points(h("button.o-mem", { type: "button", onclick: () => cx.fn(m.sid, s.path, m.span) }, h("code", m.name), h("span", prose(m.say))), s.path, m.span), told(m.sid))))),
+          h("ul", s.members.map(m => h("li", points(h("button.o-mem", { type: "button", onclick: () => cx.fn(m.sid, s.path, m.span) }, h("code", m.name), h("span", prose(m.say))), s.path, m.span), told(m.sid)))),
+          s.more > 0 && h("p.soft.small", `These are the ${s.members.length} it uses most; it has ${s.more} more. `, button(`See all ${s.members.length + s.more}`, () => cx.fn(s.sid, s.path, s.span), { cls: "btn small", icon: "function" }))),
         s.init && button("See how one is set up", () => cx.fn(s.init, s.path, null), { cls: "btn small", icon: "function" }));
     return h("li.o-step", { style: pad },
       h("div.o-head", points(h("button.o-name", { type: "button", onclick: at(s.path, s.span) }, s.what === "module" ? h("span.o-kind", "file") : null, h("b", s.name)), s.path, s.span),

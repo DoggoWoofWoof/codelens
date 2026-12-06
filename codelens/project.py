@@ -58,6 +58,7 @@ class Project:
         self.seconds = 0.0
         self.lazy: dict = {}              # results computed the first time a lens asks
         self._lru: OrderedDict = OrderedDict()
+        self._big = None                  # the last big file read in detail: building it again takes seconds
         self._flows: OrderedDict = OrderedDict()
         self._lock = threading.RLock()
 
@@ -200,9 +201,13 @@ class Project:
             if d is not None:
                 self._lru.move_to_end(path)
                 return d
+            if self._big is not None and self._big.path == path:
+                return self._big
             text = ingest.read_source(self.root, path)
             file, names = self._build(path, text)
             d = self._lru[path] = Detail(path, text, file, names)
+            if len(text) > 200_000:
+                self._big = d
             while len(self._lru) > 40:
                 self._lru.popitem(last=False)
             return d

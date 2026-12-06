@@ -4,7 +4,7 @@
 // "Guess as you go" hides each step until the reader has guessed it: predicting, then checking, is what makes a road stay.
 import { h, fill, icon, tile, button, into, plural, prose, points, base } from "../lib.js";
 
-const HOW = { call: "called", new: "made with `new`", http: "asked for over the network", render: "drawn", ref: "handed over", script: "loaded by the page" };
+const HOW = { call: "called", new: "made with `new`", http: "asked for over the network", render: "drawn", ref: "handed over", script: "loaded by the page", mount: "run by React" };
 const FEW = 28;                 // rows shown at first: enough for the shape of the action, few enough to read
 
 export class JourneyView {
@@ -103,6 +103,7 @@ export class JourneyView {
         h("div.j-how",
           s.line && [h("span.soft", prose(`${HOW[s.how] || "used"} by \`${s.from}\` at `)), h("button.link", { type: "button", onclick: () => cx.show(s.line.path, s.line.span) }, `${base(s.line.path)}:${s.line.span[0]}`)],
           !s.line && s.how === "script" && h("span.soft", prose(`loaded by \`${s.from}\``)),
+          !s.line && s.how === "mount" && h("span.soft", prose(`run by React, which draws \`${s.from}\``)),
           s.tools?.length > 0 && h("span.soft", prose(` · uses ${s.tools.map(t => "`" + t + "`").join(", ")} along the way`)),
           s.later && button("Follow this action", () => cx.go({ v: "journey", act: s.run || s.sid }), { cls: "btn", icon: "next" }),
           !kids && s.deeper > 0 && button("Follow from here", () => cx.go({ v: "journey", act: s.run || s.sid }), { cls: "btn", icon: "next" }))));

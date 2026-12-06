@@ -16,7 +16,7 @@ from .frontends import FRONTENDS, OTHER_LANGS
 
 HOME = Path(__file__).resolve().parent.parent / ".cache"
 OTHERS_PER_FOLDER = 25
-MAX_SOURCE = 600_000            # bytes; bigger "source" files are nearly always generated
+MAX_SOURCE = 1_000_000          # bytes; bigger "source" files are nearly always generated. A minified one is left out at any size
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "env", "site-packages", "dist", "build", "out", ".next", ".nuxt", "target",
              "__pycache__", ".cache", ".idea", ".vscode", "coverage", ".pytest_cache", ".mypy_cache", ".ruff_cache", "bower_components",
