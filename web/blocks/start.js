@@ -1,8 +1,10 @@
 // "Start here": what this repository is, a walk through it in a good order, and a reading list that remembers what you understood.
 import { h, fill, icon, tile, button, prose, plural, known, bus, base, dir, ROLES } from "../lib.js";
+import { drawGlance, drawRisks, drawPlan } from "./glance.js";
 
 const LANG = { python: "Python", javascript: "JavaScript", typescript: "TypeScript", java: "Java", c: "C" };
 const HUES = ["--page", "--route", "--component", "--shapes", "--script", "--logic"];
+const GLANCE = "The questions every repository comes down to, answered from its code. Each answer opens the place that shows it.";
 
 /** Opens one stop of the tour in the view that shows it best. */
 export function visit(cx, i) {
@@ -26,6 +28,7 @@ export class StartView {
   }
 
   show(now) {
+    if (this.plan) fill(this.plan, drawPlan(this.cx));          // Practice may have changed what is due since it was drawn
     const g = now.g != null ? +now.g : -1;
     [...this.walk.children].forEach((li, i) => li.classList.toggle("now", i === g));
   }
@@ -40,15 +43,33 @@ export class StartView {
       h("h1", o.name), h("p.lead", prose(o.summary)), o.about && o.about !== o.summary && h("p.about", prose(o.about)),
       h("div.facts", h("span", h("b", c.parsed.toLocaleString()), ` of ${plural(c.files, "file")} read as code`), h("span", h("b", c.lines.toLocaleString()), " lines"), h("span", h("b", c.functions.toLocaleString()), " functions"), c.classes > 0 && h("span", h("b", c.classes.toLocaleString()), " classes"), h("span", h("b", c.links.toLocaleString()), " links between them", c.guesses > 0 && `, ${c.guesses.toLocaleString()} of them guesses`)),
       bar,
-      this.ways(),
+      this.glance = h("section.glance", h("h2", "At a glance"), h("p", GLANCE), h("p.soft", "Working out the answers…")),
+      this.risks = h("section.g-risks"),
+      h("section.g-plan", h("h2", "A good 45 minutes with it"), h("p", "Fluency comes from guessing before you look, following real code, and coming back on later days."), this.plan = h("div", drawPlan(cx))),
       h("section", h("h2", "A walk through it"), h("p", "The stops are in the order that makes the rest easiest to follow. Each one opens the picture that suits it, with its code on the right."),
         this.walk = h("ol.walk", tour.map((t, i) => h("li", h("button.stop", { type: "button", onclick: () => visit(cx, i) }, h("span.no", i + 1), h("b", t.title), h("span.step", t.step), h("span.why", prose(t.why))))))),
+      this.ways(),
       o.entries.length > 0 && h("section", h("h2", "Where it starts"), h("p", "Programs run from somewhere. These files are run directly, by a person, a server or a browser."),
         h("ul.rows", o.entries.slice(0, 8).map(e => h("li", h("button.row", { type: "button", onclick: () => cx.show(e.path, null) }, icon("play", 12), h("b", { title: e.path }, e.path), h("span.where", e.why)))))),
       this.list = h("section"),
       o.packages.length > 0 && h("section", h("h2", "What it is built with"), h("p", "Packages it brings in from outside, most used first."), h("ul.packs", o.packages.slice(0, 18).map(p => h("li", h("b", p.name), h("span", [p.about && p.about[0].toUpperCase() + p.about.slice(1) + ". ", `In ${plural(p.files, "file")}.`]))))),
       skipped.length > 0 && h("section", h("h2", "Left out"), h("p", `${plural(skipped.length, "file")} not analysed: `, [...new Set(skipped.map(s => s[1]))].join(", "), ". The file list still opens them.")));
     this.reading();
+    this.risks.hidden = true;
+    this.answers();
+  }
+
+  /** The glance takes longer than the rest of the page on a big repository, so it fills in when it is ready. */
+  async answers() {
+    const cx = this.cx;
+    try {
+      const g = await cx.p.get("glance");
+      fill(this.glance, h("h2", "At a glance"), h("p", GLANCE), drawGlance(cx, g));
+      fill(this.risks, h("h2", "Read these line by line"), h("p", "When code changes here, read every line of the change, yours or an agent's: a mistake costs most in these places. Elsewhere, the tests and how it behaves are enough."), drawRisks(cx, g));
+      this.risks.hidden = false;
+    } catch (e) {
+      fill(this.glance, h("h2", "At a glance"), h("p.soft", `These answers could not be worked out: ${e.message || e}`));
+    }
   }
 
   /** Where each kind of picture lives, so nobody has to find the tabs by chance. Each card opens its view. */

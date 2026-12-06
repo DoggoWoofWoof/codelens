@@ -15,6 +15,8 @@ from .lenses import models as model_lens
 from .lenses import screens as screen_lens
 from .lenses.python_view import to_python
 from .lenses.tokens import file_view, tokens
+from .passes.change import check
+from .passes.glance import glance
 from .passes import graph
 from .passes.control import Chart
 from .passes.gist import gist
@@ -250,6 +252,7 @@ def picture(p, path: str) -> bool:
 
 READ = {
     "overview": get_overview,
+    "glance": lambda p, q: glance(p),
     "file": lambda p, q: file_view(p, q.get("path", "")),
     "symbol": get_symbol,
     "calls": lambda p, q: graph.neighbours(p, symbol(p, q.get("sid", "")).id, number(q, "up", 2, 0, 4), number(q, "down", 2, 0, 4)),
@@ -271,4 +274,4 @@ READ = {
     "models": get_models,
     "screens": get_screens,
 }
-DO = {"model": build_model, "screen": screen}
+DO = {"model": build_model, "screen": screen, "change": check}

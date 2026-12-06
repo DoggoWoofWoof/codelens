@@ -16,6 +16,7 @@ import { ModelsView } from "./blocks/models.js";
 import { LayersView } from "./blocks/layers.js";
 import { JourneyView } from "./blocks/journey.js";
 import { PracticeView } from "./blocks/practice.js";
+import { ChangeView } from "./blocks/change.js";
 
 const VIEWS = {
   start: ["Start here", StartView],
@@ -26,6 +27,7 @@ const VIEWS = {
   function: ["Function", FunctionView],
   variable: ["Variable", TraceView],
   practice: ["Practice", PracticeView],
+  change: ["Check a change", ChangeView],
   screens: ["Screens", ScreensView, i => i.overview.has.screens],
   models: ["Networks", ModelsView, i => i.overview.has.models],
   routes: ["Addresses", RoutesView, i => i.overview.has.routes],
