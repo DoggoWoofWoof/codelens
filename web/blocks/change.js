@@ -8,6 +8,7 @@ const KINDS = { code: "Code", test: "Tests", deps: "Packages", lock: "Package lo
   docs: "Writing", style: "Looks", data: "Data", other: "Other files" };
 const NOTE = {
   deps: "Check every package it adds: who makes it, and whether the code really needs it.",
+  pins: "These force the version of a package that others bring in (overrides). Usually a security fix: check which warning it answers.",
   lock: "Usually follows the package list. A lock change on its own is worth asking about.",
   schema: "Rows already saved keep their old shape: check that old and new rows both still read.",
   build: "Changes how it is built or deployed: read every line.",
@@ -76,6 +77,7 @@ export class ChangeView {
     const tests = new Map();
     code.forEach(x => x.tests.forEach(t => tests.set(t.sid, t)));
     const changedTests = r.files.filter(f => f.kind === "test");
+    const adds = r.packages.filter(p => p.how !== "pins"), pins = r.packages.filter(p => p.how === "pins");
     const said = [];
     if (guess) {
       const g = guess.toLowerCase(), named = code.filter(x => x.name.length > 2 && g.includes(x.name.toLowerCase()) || base(x.path).length > 3 && g.includes(base(x.path).toLowerCase().replace(/\.\w+$/, "")));
@@ -95,7 +97,8 @@ export class ChangeView {
         (this.about || r.message.length > 0) && h("blockquote.ch-msg", (r.message.length ? r.message : this.about).slice(0, 12).map(l => h("p", l)))),
       said,
       risky.length > 0 && h("section", h("h2", "Read these line by line"), h("p", "Mistakes cost most here: sign-in, money, deleting data, inputs from outside, saved shapes, work running at the same time."), rows(cx, list(risky), 8, () => "")),
-      r.packages.length > 0 && h("section", h("h2", "Packages it adds"), h("p", NOTE.deps), h("div.g-chips", r.packages.map(p => h("code", { title: p.file }, p.name)))),
+      adds.length > 0 && h("section", h("h2", "Packages it adds"), h("p", NOTE.deps), h("div.g-chips", adds.map(p => h("code", { title: p.file }, p.name)))),
+      pins.length > 0 && h("section", h("h2", "Versions it pins"), h("p", NOTE.pins), h("div.g-chips", pins.map(p => h("code", { title: p.file }, p.name)))),
       code.length > 0 && h("section", h("h2", "Every part it touches"), h("p", "The riskiest first. Open one to see its code; the lines the change touches are marked there."), rows(cx, list(code), 12, () => "")),
       h("section", h("h2", "Tests to run"),
         tests.size ? [h("p", "These tests reach the parts it touches. Run them before and after."), rows(cx, [...tests.values()].map(t => ({ ...t, why: "" })), 8, () => "")]

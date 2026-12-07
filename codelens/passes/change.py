@@ -25,9 +25,28 @@ SCHEMA = re.compile(r"(\.sql|\.prisma|\.graphqls?)$|(^|/)(migrations?|alembic|db
 STYLE = re.compile(r"\.(css|scss|sass|less|styl)$", re.I)
 DATA = re.compile(r"\.(jsonl|ndjson|csv|tsv|parquet)$", re.I)
 DOCS = re.compile(r"(\.md|\.mdx|\.rst|\.txt|(^|/)docs?/)", re.I)
-NPM_DEP = re.compile(r'^\s*"(@?[\w.\-/]+)"\s*:\s*"[\^~<>=*\w.\-:/+ |]*"\s*,?\s*$')
+NPM_DEP = re.compile(r'^\s*"(@?[\w.\-/]+)"\s*:\s*"[\^~<>=*\w.\-:/+ |@#]*"\s*,?\s*$')
 PY_DEP = re.compile(r"^\s*([A-Za-z][\w.\-]*)\s*(\[[\w,\- ]+\])?\s*([<>=!~]=?|$|;|@)")
 TOML_DEP = re.compile(r'^\s*"?([A-Za-z][\w.\-]*)\s*([<>=!~]=?[^"]*)?"?\s*,?\s*$')
+# package.json: which block an added line sits in says what it is
+ADDS = {"dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "bundleDependencies", "bundledDependencies"}
+PINS = {"overrides", "resolutions"}
+JSON_KEY = re.compile(r'^\s*"([^"]+)"\s*:\s*[\{\[]')
+VERSION = re.compile(r':\s*"(?:[\^~]?\s*v?\d|[<>]=?\s*\d|=\s*\d|\*"|x"|latest"|next"|workspace:|npm:|file:|link:|portal:|git\+|git:|github:|https?:|[\w.-]+/[\w.-]+")')
+
+
+def holders(lines, i):
+    """The keys of the JSON objects that hold lines[i], innermost first, read upwards from it. The file's top object
+    gives "" last; without it the lines started inside a block and the chain is not complete."""
+    depth, keys = 0, []
+    for t in reversed(lines[:i]):
+        s = re.sub(r'"(?:[^"\\]|\\.)*"', '""', t)          # braces inside strings do not count
+        depth += s.count("}") + s.count("]") - s.count("{") - s.count("[")
+        if depth < 0:
+            m = JSON_KEY.match(t)
+            keys.append(m.group(1) if m else "")
+            depth = 0
+    return keys
 MAX = 2_000_000
 
 
@@ -144,6 +163,23 @@ class Change:
             self._texts[path] = t.split("\n") if t else []
         return self._texts[path]
 
+    def json_how(self, path, hunk, after, i, line):
+        """What an added package.json line does: "adds" a package, "pins" a version, or None (a script, an engine...)."""
+        keys = holders(after, i)
+        if not keys or keys[-1] != "":                        # the hunk starts inside a block: finish from the open copy
+            open_ = self.g.text(path).split("\n")
+            near = [j for j, t in enumerate(open_) if t.rstrip() == line.rstrip()]
+            if near:
+                j = min(near, key=lambda j: abs(j - (hunk["new"] - 1 + i)))
+                keys = holders(open_, j)
+        if PINS & set(keys):
+            return "pins"
+        if keys and keys[0] in ADDS:
+            return "adds"
+        if keys and keys[-1] == "":                           # a known block that holds no packages: scripts, engines...
+            return None
+        return "adds" if VERSION.search(line) else None       # not found anywhere: go by the value
+
     def place(self, path, hunk):
         """(state, [(line in the open code, "+" or "-")]): where the hunk's changed lines sit in the open code, if anywhere."""
         now = self.lines_of(path)
@@ -189,12 +225,23 @@ class Change:
                    "kind": kind_of(path, parsed), "parsed": parsed, "placed": 0, "lost": 0}
             if DEPS.search(path):
                 for h in f["hunks"]:
+                    after = [t for k, t in h["lines"] if k != "-"]
+                    i = -1
                     for k, t in h["lines"]:
+                        if k == "-":
+                            continue
+                        i += 1
                         if k != "+":
                             continue
                         m = NPM_DEP.match(t) if path.endswith(".json") else TOML_DEP.match(t) if path.endswith(".toml") else PY_DEP.match(t) if path.endswith((".txt", ".cfg", ".py")) else None
-                        if m and not m.group(1).startswith(("name", "version", "description", "main", "type", "private", "license", "scripts", "python")):
-                            deps.append({"name": m.group(1), "file": path})
+                        if not m or m.group(1).startswith(("name", "version", "description", "main", "type", "private", "license", "scripts", "python")):
+                            continue
+                        how = "adds"
+                        if path.endswith(".json"):
+                            how = self.json_how(path, h, after, i, t)
+                            if how is None:
+                                continue
+                        deps.append({"name": m.group(1), "file": path, "how": how})
             if parsed and f["status"] != "deleted":
                 for h in f["hunks"]:
                     state, spots = self.place(path, h)
