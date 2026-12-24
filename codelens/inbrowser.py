@@ -241,9 +241,68 @@ def read(pid: str, name: str, origin: str, picked: str, facts) -> str:
 
     p = Tab(pid, Path("/repos") / pid, name, origin)
     p.id = pid
+    p.git_store = Bridge(pid)
     p.analyse()
     project._projects[pid] = p
     return json.dumps({"lines": sum(p.languages().values()), "files": len(p.facts), "facts": _facts is not None})
+
+
+class Bridge:
+    """The .git folder and working tree of a folder picked in the browser, for gitread: web/engine/worker.js reads them a
+    slice at a time while Python waits."""
+
+    def __init__(self, pid):
+        from .ingest import SKIP_DIRS
+        self.pid, self.skip = pid, SKIP_DIRS
+
+    @staticmethod
+    def _bytes(b):
+        if b is None:
+            return None
+        out = b.to_bytes()
+        b.destroy()
+        return out
+
+    def read(self, rel):
+        import _codelens_page as page
+        return self._bytes(page.git_read(self.pid, rel, 0, -1))
+
+    def read_at(self, rel, at, n):
+        import _codelens_page as page
+        return self._bytes(page.git_read(self.pid, rel, at, at + n)) or b""
+
+    def names(self, rel):
+        import _codelens_page as page
+        return json.loads(page.git_names(self.pid, rel))
+
+    def stat(self, path):
+        import _codelens_page as page
+        s = page.work_stat(self.pid, path)
+        return None if s is None else tuple(json.loads(s))
+
+    def work(self, path):
+        import _codelens_page as page
+        return self._bytes(page.work_read(self.pid, path))
+
+    def seen(self, path):
+        """The worker looks in every folder but these (sources.js), so a tracked file missing elsewhere is gone."""
+        return not any(d in self.skip or d.startswith(".git") for d in path.split("/")[:-1])
+
+
+def git_tracked(pid: str) -> str:
+    """The files `git diff HEAD` looks at, for the worker to find on disk first. Packs and refs are read again, as they may
+    have changed since the folder was opened."""
+    from . import project
+    from .passes.gitread import repo_of
+    p = project.get_project(pid)
+    try:
+        repo = repo_of(p) if p is not None else None
+        if repo is None:
+            return "[]"
+        repo._packs = repo._refs = None
+        return json.dumps(repo.tracked())
+    except Exception:
+        return "[]"
 
 
 def take_facts() -> bytes:

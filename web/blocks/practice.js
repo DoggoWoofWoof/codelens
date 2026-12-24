@@ -4,7 +4,7 @@
 // days, until it sticks: recall spread over days is what keeps it. All of it is kept in this browser.
 import { h, fill, icon, button, into, prose, pref } from "../lib.js";
 
-const KIND = { calls: "What it calls", caller: "Who calls it", where: "Where it lives", doc: "What it does", layer: "How the parts fit", method: "Which class", route: "Which function answers", door: "Where it starts" };
+const KIND = { calls: "What it calls", caller: "Who calls it", where: "Where it lives", doc: "What it does", layer: "How the parts fit", method: "Which class", route: "Which function answers", door: "Where it starts", outside: "Reaches outside" };
 const KEYS = ["1", "2", "3", "4"];
 const GAPS = [1, 3, 7, 21];                                    // days until a question comes back, after each right answer
 export const day = (d = 0) => { const t = new Date(); t.setDate(t.getDate() + d); return t.toLocaleDateString("en-CA"); };

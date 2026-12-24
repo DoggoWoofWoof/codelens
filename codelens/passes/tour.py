@@ -9,7 +9,7 @@ from .. import ingest
 from .concepts import LIBRARIES
 from .explain import Explainer, code, first_sentence, join_and, words
 
-TEST = re.compile(r"(^|/)(tests?|__tests__|spec|e2e|fixtures?|mocks?|[^/]*testing|testutils?|testdata|testfiles?|integration(-cli)?|[^/]*[-_]tests?)(/|$)|(^|/)(test_[^/]*|[^/]*_test|conftest|[^/]*\.(test|spec|stories))\.\w+$|src/test/", re.I)
+TEST = re.compile(r"(^|/)(tests?|__tests__|__mocks__|__fixtures__|spec|e2e|fixtures?|mocks?|[^/]*testing|testutils?|testdata|testfiles?|integration(-cli)?|[^/]*[-_]tests?)(/|$)|(^|/)(test_[^/]*|[^/]*_test|conftest|[^/]*\.(test|spec|stories))\.\w+$|src/test/", re.I)
 CONFIG = re.compile(r"(^|/)([^/]*\.config\.\w+|setup\.py|\.?eslintrc\.\w+|jest\.setup\.\w+|[^/]*\.d\.ts|reportWebVitals\.\w+|setupTests\.\w+)$")
 NICE_LANG = {"python": "Python", "javascript": "JavaScript", "typescript": "TypeScript", "java": "Java", "c": "C", "go": "Go", "rust": "Rust"}
 EXAMPLE = re.compile(r"(^|/)_?(examples?|demos?|benches|scripts|tools|hack)(/|$)")
@@ -117,6 +117,8 @@ def entry_points(project) -> list:
             add(p, f"{p}::", "puts the React app on the page", "client", 9.5)
         elif re.search(r"(^|/)app/layout\.(jsx?|tsx?)$", p):
             add(p, f"{p}::", "is the frame around every page", "client", 9)
+        elif re.search(r"(^|/)src/app/_layout\.(jsx?|tsx?)$|(^|/)app/_layout\.(jsx?|tsx?)$", p):
+            add(p, f"{p}::", "is the mobile app's root navigation layout", "client", 9)
         elif f.lang == "python" and re.search(r"^(src/|lib/)?[\w-]+/__init__\.py$", p) and \
                 sum(len(v) for q, v in lk.file_imports.get(p, {}).items() if q.startswith(p.rsplit("/", 1)[0] + "/")) >= 2:
             # a package that hands out names from its own modules: the front of a library
@@ -124,6 +126,16 @@ def entry_points(project) -> list:
         elif f.has_main:
             fan = len({q for q, i in lk.file_imports.items() if p in i})
             add(p, f"{p}::", "is run directly (`if __name__ == \"__main__\"`)", "script", 7 - fan * 0.5 + (2 if re.search(r"(main|app|run|train|demo)", p.split("/")[-1]) else 0) + min(len(lk.file_imports.get(p, ())), 6) * 0.3)
+    if not out:
+        for pg in sorted((g for g in project.web.pages if g.file in project.facts), key=lambda g: (g.file.count("/"), g.file))[:2]:
+            add(pg.file, pg.component or f"{pg.file}::", "is opened directly in a browser as a web page", "client", 6.5)
+        htmls = sorted((p for p in project.facts if p.endswith((".html", ".htm")) and not is_test(p)),
+                       key=lambda p: (0 if p.rsplit("/", 1)[-1] == "index.html" else 1, p.count("/"), p))
+        for p in htmls[:2]:
+            add(p, f"{p}::", "is opened directly in a browser as a web page", "client", 6.2)
+        nbs = sorted(((p, f) for p, f in project.facts.items() if p.endswith(".ipynb") and not is_test(p)), key=lambda pf: (pf[0].count("/"), -pf[1].loc, pf[0]))
+        for p, _ in nbs[:2]:
+            add(p, f"{p}::", "a notebook you can read top to bottom", "notebook", 6)
     out.sort(key=lambda e: -e["score"])
     return out
 
@@ -326,16 +338,18 @@ def overview(project) -> dict:
                    "links": len(edges), "guesses": sum(1 for e in edges if e.conf == 0)},
         "packages": [{"name": p, "files": n, "about": LIBRARIES.get(p, "")} for p, n in pkgs[:24]],
         "entries": entries[:8], "skipped": project.skipped, "seconds": round(project.seconds, 2),
-        "has": {"models": nm > 0, "screens": bool(web.pages) or any(p.endswith((".html", ".htm")) for p, _ in project.files) or any(f.jsx for f in project.facts.values()), "routes": bool(web.routes)},
+        "has": {"models": nm > 0, "screens": bool(web.pages) or any(p.endswith((".html", ".htm")) for p, _ in project.files) or any(f.jsx for f in project.facts.values()), "routes": bool(web.routes), "entities": bool(lk.classes), "requests": bool(web.calls)},
     }
 
 
 def reading_list(project) -> list:
+    from .course import generated
     roles = project.once("roles", lambda: file_roles(project))
+    made = generated(project)                          # a tool writes these: they are learned from their source, not read
     out = []
     for p in reading_order(project):
         f = project.facts[p]
-        if roles[p] in ("test", "config") or f.loc < 3:
+        if roles[p] in ("test", "config") or f.loc < 3 or p in made:
             continue
         names = [s.name for s in f.symbols if s.kind != "module" and not s.parent and not s.cls and not s.anonymous]
         out.append({"path": p, "role": roles[p], "lines": f.loc, "uses": len(lk_imports(project, p)), "names": names[:5], "more": max(0, len(names) - 5), "hash": f.symbols[0].hash})

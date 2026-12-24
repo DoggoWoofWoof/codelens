@@ -72,28 +72,49 @@ const reader = (where, sha, dir) => async p => {
 
 // ----------------------------------------------------------------- a folder or a zip on this computer
 
+// What CodeLens reads of a .git folder (codelens/passes/gitread.py). Not its config, where a remote's address can hold a password.
+const GIT_TOP = new Set(["HEAD", "packed-refs", "shallow", "index"]), GIT_DIRS = new Set(["objects", "refs"]);
+const gitKeeps = parts => parts.length === 1 ? GIT_TOP.has(parts[0]) : GIT_DIRS.has(parts[0]) && !(parts[0] === "objects" && parts[1] === "info");
+
+/** The files of a .git folder that CodeLens reads, found but not yet read. */
+export async function gitFiles(dir) {
+  const at = new Map();
+  async function walk(d, under) {
+    for await (const [name, h] of d.entries()) {
+      const parts = (under + name).split("/");
+      if (h.kind === "directory") { if (parts.length === 1 ? GIT_DIRS.has(name) : parts.join("/") !== "objects/info") await walk(h, `${under}${name}/`); }
+      else if (gitKeeps(parts)) at.set(under + name, await h.getFile());
+      if (at.size > 200_000) throw new Wrong("That .git folder is too big to read here.");
+    }
+  }
+  await walk(dir, "");
+  return at;
+}
+
 /** A folder picked with the browser's own window. `skip` names folders nobody wants to read, like node_modules. */
 export async function folder(handle, skip, say) {
   const at = new Map();
+  let gitDir = null;
   async function walk(dir, under) {
     for await (const [name, h] of dir.entries()) {
-      if (h.kind === "directory") { if (!skip.has(name) && !name.startsWith(".git")) await walk(h, `${under}${name}/`); }
+      if (h.kind === "directory") { if (!under && name === ".git") gitDir = h; else if (!skip.has(name) && !name.startsWith(".git")) await walk(h, `${under}${name}/`); }
       else { at.set(under + name, h); if (at.size % 500 === 0) say(at.size); }
       if (at.size > 300_000) return;
     }
   }
   await walk(handle, "");
-  return { name: handle.name, origin: `the folder ${handle.name} on this computer`, kind: "folder", handle, names: [...at.keys()], file: async p => at.get(p).getFile() };
+  return { name: handle.name, origin: `the folder ${handle.name} on this computer`, kind: "folder", handle, gitDir, names: [...at.keys()], has: p => at.has(p), file: async p => at.get(p).getFile() };
 }
 
 /** [path, File] pairs from a plain file window, for browsers without the one above. */
 export function picked(files, skip) {
-  const at = new Map(), name = files[0]?.[0].split("/")[0] || "folder";
+  const at = new Map(), git = new Map(), name = files[0]?.[0].split("/")[0] || "folder";
   for (const [path, f] of files) {
     const p = path.split("/").slice(1);
-    if (p.length && !p.slice(0, -1).some(d => skip.has(d) || d.startsWith(".git"))) at.set(p.join("/"), f);
+    if (p[0] === ".git" && p.length > 1) { if (gitKeeps(p.slice(1))) git.set(p.slice(1).join("/"), f); }
+    else if (p.length && !p.slice(0, -1).some(d => skip.has(d) || d.startsWith(".git"))) at.set(p.join("/"), f);
   }
-  return { name, origin: `the folder ${name} on this computer`, kind: "files", names: [...at.keys()], file: async p => at.get(p) };
+  return { name, origin: `the folder ${name} on this computer`, kind: "files", git: git.size ? git : null, names: [...at.keys()], has: p => at.has(p), file: async p => at.get(p) };
 }
 
 /** A zip, such as the one GitHub's "Download ZIP" gives. Only the list at its end is read; files are unpacked when they are needed. */

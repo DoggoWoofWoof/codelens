@@ -3,7 +3,7 @@
 import { loadPyodide } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
 import * as trees from "./trees.js";
 import * as store from "./store.js";
-import { github, folder, picked, zip, parse, Wrong } from "./sources.js";
+import { github, folder, picked, zip, parse, Wrong, gitFiles } from "./sources.js";
 
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/", COMPILED = "~compiled";
 const ROOT = new URL("../../", import.meta.url), AT_ONCE = 24;
@@ -20,12 +20,46 @@ async function start() {
   files.forEach((f, i) => { write(py, "/app/" + f, texts[i]); py.FS.utime("/app/" + f, 1, 1); });
   const fresh = kept?.version !== version + PYODIDE;           // compiling CodeLens takes Python some seconds, so the result is kept for the next visit
   if (!fresh) for (const [f, b] of kept.files) write(py, f, b);
-  py.registerJsModule("_codelens_page", { tree: trees.tree, words: trees.words, say: (stage, done, total) => say({ stage, done, total }) });
+  py.registerJsModule("_codelens_page", { tree: trees.tree, words: trees.words, say: (stage, done, total) => say({ stage, done, total }), ...gitPages });
   py.runPython("import sys; sys.dont_write_bytecode = False; sys.path.insert(0, '/app'); from codelens import inbrowser; inbrowser.stand_in()");
   python = py;
   lens = py.pyimport("codelens.inbrowser");
   lens.warm();
   if (fresh) store.put("facts", COMPILED, { version: version + PYODIDE, files: JSON.parse(lens.compiled()).map(f => [f, py.FS.readFile(f)]) });
+}
+
+// A local folder's .git and working tree, read a slice at a time while Python waits (codelens/inbrowser.py, Bridge).
+// A worker may read a file without waiting for it: FileReaderSync.
+const reader = new FileReaderSync();
+const slice = (f, a, b) => { try { return new Uint8Array(reader.readAsArrayBuffer(b < 0 ? f.slice(a) : f.slice(a, b))); } catch { return null; } };
+const gitPages = {
+  git_read: (id, rel, a, b) => { const f = open.get(id)?.git?.get(rel); return f ? slice(f, a, b) : null; },
+  git_names(id, rel) {
+    const out = new Set(), under = rel + "/";
+    for (const k of open.get(id)?.git?.keys() || []) if (k.startsWith(under)) out.add(k.slice(under.length).split("/")[0]);
+    return JSON.stringify([...out].sort());
+  },
+  work_stat: (id, p) => { const f = open.get(id)?.work?.get(p); return f ? JSON.stringify([f.size, f.lastModified]) : null; },
+  work_read: (id, p) => { const f = open.get(id)?.work?.get(p); return f ? slice(f, 0, -1) : null; },
+};
+
+async function resolveFile(r, p) {
+  if (r.has(p)) return await r.file(p);
+  if (!r.handle) return null;
+  const parts = p.split("/");
+  let dir = r.handle;
+  for (let i = 0; i < parts.length - 1; i++) dir = await dir.getDirectoryHandle(parts[i]);
+  return await (await dir.getFileHandle(parts[parts.length - 1])).getFile();
+}
+
+/** Before `git diff HEAD`: .git and the tracked files as they are now. */
+async function working(r) {
+  if (r.gitDir) r.git = await gitFiles(r.gitDir).catch(() => r.git);
+  const work = new Map();
+  await many(ask("git_tracked", r.id), async p => {
+    try { const f = await resolveFile(r, p); if (f) work.set(p, f); } catch {}
+  });
+  r.work = work;
 }
 
 function write(py, file, data) {
@@ -53,6 +87,7 @@ async function openRepo({ what, all }) {
     say({ stage: "Looking at the files", done: 0, total: 0 });
     r = what.handle ? await folder(what.handle, skip, n => say({ stage: `Looking at the files: ${n.toLocaleString()} so far`, done: 0, total: 0 })) : what.zip ? await zip(what.zip) : picked(what.files, skip);
     r.id = what.id;
+    if (r.gitDir) r.git = await gitFiles(r.gitDir).catch(() => null);   // its history, read when it is asked for
     // What its .gitignore files leave out (other people's code cloned beside it, outputs) stays out, as git would show it.
     const rules = r.names.filter(n => n === ".gitignore" || n.endsWith("/.gitignore")), texts = {};
     if (rules.length) {
@@ -129,6 +164,10 @@ const JOBS = {
     const r = open.get(id);
     if (!r) return { status: 404, text: JSON.stringify({ detail: "That repository is not open any more. Open it again from the start page." }) };
     if (what === "file") await fetchFile(r, q.path);
+    if (what === "change" && body?.git) {
+      if (body.git === "work" && r.git) await working(r);
+      else if (r.gitDir) r.git = await gitFiles(r.gitDir).catch(() => r.git);
+    }
     const a = lens.answer(id, what, JSON.stringify(q || {}), body ? JSON.stringify(body) : undefined), [status, text] = a.toJs();
     a.destroy();
     return { status, text };

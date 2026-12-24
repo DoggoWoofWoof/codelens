@@ -75,6 +75,14 @@ export const browser = {
     return row || (address(id) ? { source: address(id) } : null);
   },
 
+  async reload(id, _, say, all) {
+    const row = (await browser.recent()).find(r => r.id === id) || await browser.again(id);
+    if (!row || (row.kind && row.kind !== "github" && !row.handle)) {
+      throw new Error("Choose that folder or zip from the home page again so CodeLens can re-read it.");
+    }
+    return browser.open(row, say, all);
+  },
+
   async picture(id, path) {
     const key = id + "/" + path;
     if (!seen.has(key)) {

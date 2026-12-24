@@ -865,6 +865,8 @@ def fn_tokens(fn, selfs=("self", "this")) -> set:
         if name:
             add("deco:" + name.split(".")[-1].lower())
     isinst = 0
+    inners = []
+    called_leafs = set()
     for n in ir.walk(fn.body):
         t = type(n)
         if t is ir.Call:
@@ -872,6 +874,7 @@ def fn_tokens(fn, selfs=("self", "this")) -> set:
             leaf = _leaf(n.fn).lower()
             if leaf:
                 add("call:" + leaf)
+                called_leafs.add(leaf)
             if name and name != leaf:
                 add("call:" + name)
             for k, _ in n.kwargs:
@@ -938,6 +941,7 @@ def fn_tokens(fn, selfs=("self", "this")) -> set:
                 add("dispatch")                                           # this["s_" + kind]
         elif t is ir.Function:
             add("closure")
+            inners.append(n)
             if n.name:
                 add("def:" + n.name.lower())
         elif t is ir.DictLit:
@@ -956,8 +960,8 @@ def fn_tokens(fn, selfs=("self", "this")) -> set:
             add("switch")
     if isinst >= 4:
         add("many:isinstance")
-    for f in [fn] + [m for m in ir.walk(fn.body) if isinstance(m, ir.Function)]:
-        if f.name:
+    for f in (fn, *inners):
+        if f.name and f.name.lower() in called_leafs:
             _recursion(f, selfs, add)
     return out
 

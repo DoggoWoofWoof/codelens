@@ -47,7 +47,7 @@ export class ChangeView {
       h("section", h("h2", "2. The change"), this.text, h("div.ch-act", button("Check it", () => this.check({ diff: this.text.value }), { cls: "main", icon: "check" })), this.git),
       this.out,
       gh && h("section", h("h2", "Past changes, read guess-first"), h("p", "Read what a change says about itself, guess what it touched, then look. Merged pull requests come first; the newest is at the top."), this.past));
-    cx.p.get("glance").then(g => {               // where git can be asked (the app on this computer), offer its changes too
+    cx.p.get("glance").then(g => {               // where there is history (git, or a local folder's .git read in the browser), offer its changes too
       const hi = g.history;
       if (!hi) return;
       fill(this.git, h("span.soft.small", "From git here: "), button("The uncommitted work", () => this.check({ git: "work" }), { cls: "quiet" }), button("The last commit", () => this.check({ git: "last" }), { cls: "quiet" }),
@@ -58,16 +58,17 @@ export class ChangeView {
   }
 
   async check(body) {
-    const cx = this.cx, key = hash(body.diff || body.git || "");
+    const cx = this.cx, key = hash(body.diff || body.git || ""), about = this.about;
+    this.about = null;
     fill(this.out, h("p.soft", "Reading the change…"));
     let r;
     try { r = await cx.p.post("change", body); } catch (e) { fill(this.out, h("p.bad", `It could not be read: ${e.message || e}`)); return; }
     if (r.error) { fill(this.out, h("p.bad", prose(r.error))); return; }
-    this.result(r, this.guess.value.trim(), key);
+    this.result(r, this.guess.value.trim(), key, about);
     this.out.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  result(r, guess, key) {
+  result(r, guess, key, about = null) {
     const cx = this.cx, s = r.sum, code = r.parts.filter(x => !x.test), risky = code.filter(x => x.risks.length);
     const why = x => [x.new ? "new" : `+${x.added} −${x.removed}`, x.risks.map(k => `${k.title.toLowerCase()}: ${k.why}`).join("; "),
       x.kind === "module" ? "" : x.users ? `used by ${plural(x.users, "part")} in ${plural(x.user_files, "file")}` : "nothing else uses it",
@@ -94,7 +95,7 @@ export class ChangeView {
         h("p.ch-sum", `${plural(s.files, "file")}, +${s.added.toLocaleString()} −${s.removed.toLocaleString()}. It touches ${plural(s.parts, "part")} of the code; `,
           h("b", `${s.risky} need${s.risky === 1 ? "s" : ""} a line-by-line read`), `; ${s.untested ? `${s.untested} have no test that reaches them` : "every part has a test that reaches it"}.`),
         h("p.soft", STATE[r.state] || "", s.lost ? ` ${plural(s.lost, "piece")} could not be found in the code open here: it has changed since.` : ""),
-        (this.about || r.message.length > 0) && h("blockquote.ch-msg", (r.message.length ? r.message : this.about).slice(0, 12).map(l => h("p", l)))),
+        (about || r.message.length > 0) && h("blockquote.ch-msg", (r.message.length ? r.message : about).slice(0, 12).map(l => h("p", l)))),
       said,
       risky.length > 0 && h("section", h("h2", "Read these line by line"), h("p", "Mistakes cost most here: sign-in, money, deleting data, inputs from outside, saved shapes, work running at the same time."), rows(cx, list(risky), 8, () => "")),
       adds.length > 0 && h("section", h("h2", "Packages it adds"), h("p", NOTE.deps), h("div.g-chips", adds.map(p => h("code", { title: p.file }, p.name)))),
@@ -108,7 +109,6 @@ export class ChangeView {
         h("ul", fs.map(f => h("li", f.status === "deleted" ? h("span", f.path) : h("button.link", { type: "button", onclick: () => cx.show(f.path, null) }, f.path), " ",
           h("span.soft.small", `${f.status === "added" ? "new, " : f.status === "deleted" ? "deleted, " : f.status === "renamed" ? `renamed from ${f.old}, ` : ""}+${f.added} −${f.removed}`)))))))),
       h("section", h("h2", "3. Explain it in three sentences"), h("p", "What it does, why, and what could break. If you cannot, do not merge it yet: ask for a walk-through, and check what you are told against the code."), explain));
-    this.about = null;
   }
 
   async loadPast(repo) {

@@ -106,6 +106,8 @@ class Linker:
         self.external: dict[str, set] = defaultdict(set)     # owner sid -> {"torch.cat", ...}
         self.file_imports: dict[str, dict] = {}              # path -> {path: [names]}
         self.package_use = defaultdict(set)                  # external package -> files
+        self._subs: dict | None = None
+        self.table_targets: dict[str, list[str]] = {}
 
     def _index_python(self, path):
         mod = path.rsplit(".", 1)[0]
@@ -721,6 +723,31 @@ class Linker:
                 self.ancestors(t[1], seen)
         return seen
 
+    def subclasses(self, cid) -> list:
+        """All local classes/structs built on `cid` or implementing interface/trait `cid`."""
+        if self._subs is None:
+            subs = defaultdict(list)
+            for k in self.classes:
+                for a in self.ancestors(k):
+                    if a != k and a in self.classes and k not in subs[a]:
+                        subs[a].append(k)
+            for iface, impls in self.fits.items():
+                for k in impls:
+                    if k != iface and k in self.classes and k not in subs[iface]:
+                        subs[iface].append(k)
+            self._subs = dict(subs)
+        return self._subs.get(cid, ())
+
+    def dispatch_targets(self, sid) -> list:
+        """Concrete subclass/implementer methods, or functions stored in a dispatch table variable."""
+        if sid in self.table_targets:
+            return self.table_targets[sid]
+        s = self.symbols.get(sid)
+        if s is None or s.kind != "method" or s.cls not in self.classes:
+            return []
+        return [m for k in self.subclasses(s.cls)
+                if (m := self.classes[k].members.get(s.name)) in self.symbols and m != sid]
+
     # ----------------------------------------------------------------- linking
 
     def link(self):
@@ -752,6 +779,7 @@ class Linker:
             for s in f.sites:
                 self._site(s, path)
         self._fixtures()
+        self._tables_and_events()
         for path, f in self.facts.items():
             if f.lang in ("java", "c", "go"):              # no explicit file imports there: use the calls
                 for s in f.symbols:
@@ -787,6 +815,38 @@ class Linker:
                 if sid is not None and sid != s.id and (s.id, sid) not in self.linked:
                     self.add_edge(Edge(s.id, sid, "ref", conf, s.name_span, name))
 
+    def _tables_and_events(self):
+        """Resolve dispatch tables (`HANDLERS = {'a': fn}`) and event emitter/listener pairs (`emit('x')` -> `on('x', fn)`)."""
+        callables = ("function", "method", "component", "hook", "class")
+        for path, f in self.facts.items():
+            for var_sid, refs in f.dispatch_tables.items():
+                if var_sid not in self.symbols:
+                    continue
+                targets, seen = [], set()
+                for ref in refs:
+                    t = self.resolve(ref, path)
+                    if t and t[0] in ("fn", "class") and t[1] in self.symbols and self.symbols[t[1]].kind in callables and t[1] not in seen:
+                        seen.add(t[1])
+                        targets.append(t[1])
+                if len(targets) >= 2:
+                    self.table_targets[var_sid] = targets
+
+        listeners: dict[str, list[str]] = defaultdict(list)
+        emits: list[tuple[str, str, tuple]] = []
+        for path, f in self.facts.items():
+            for kind, owner, ev, cref, span in f.events:
+                if kind == "on" and cref is not None:
+                    t = self.resolve(cref, path)
+                    if t and t[0] in ("fn", "class") and t[1] in self.symbols and self.symbols[t[1]].kind in callables:
+                        if t[1] not in listeners[ev]:
+                            listeners[ev].append(t[1])
+                elif kind == "emit" and owner in self.symbols:
+                    emits.append((owner, ev, span))
+        for owner, ev, span in emits:
+            for h in listeners.get(ev, ())[:8]:
+                if h != owner and (owner, h) not in self.linked:
+                    self.add_edge(Edge(owner, h, "call", 1, span, ev))
+
     def _rust_import(self, module, names, path, imps):
         m = self._rust_path(module, path)
         if m and m[0] == "ext":
@@ -801,6 +861,17 @@ class Linker:
                 if f and f != path:
                     imps.setdefault(f, []).extend([n] if n else [])
 
+    def _maybe_javafx_launch(self, s):
+        if s.kind != "call" or s.owner not in self.symbols:
+            return
+        if s.name != "launch" and not s.name.endswith(".launch"):
+            return
+        ocls = self.symbols[s.owner].cls
+        if ocls in self.classes and "javafx.application.Application" in self.ancestors(ocls):
+            st = self.classes[ocls].members.get("start")
+            if st and st != s.owner and (s.owner, st) not in self.linked:
+                self.add_edge(Edge(s.owner, st, "call", 1, s.span, s.name))
+
     def _site(self, s, path):
         if s.ref[0] in ("sym", "imp", "star"):           # the name said is a constant: it is used here, whatever it holds
             self.keep_var = True
@@ -812,11 +883,14 @@ class Linker:
                 self.add_edge(Edge(s.owner, v[1], "ref", v[2], s.span, s.name))
         t = self.resolve(s.ref, path)
         if t is None:
+            self._maybe_javafx_launch(s)
             return
         kind, ident, conf = t
         if kind == "ext":
             if s.kind != "ref":
                 self.external[s.owner].add(ident)
+                if ident == "launch" or ident.endswith(".launch"):
+                    self._maybe_javafx_launch(s)
             return
         if kind == "class" and s.kind in ("call", "new"):
             ctor = self.classes[ident].members.get("__init__") or self.classes[ident].members.get("constructor") \

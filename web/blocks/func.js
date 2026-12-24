@@ -4,6 +4,22 @@ import { Graph, tip } from "./graph.js";
 
 const HOW = { call: "calls", new: "creates", render: "draws", ref: "mentions", http: "by web request", base: "builds on", shape: "has this shape" };
 const HEAD = { decision: ["A choice", "config"], loop: ["Goes around", "again"], return: ["The answer", "check"], raise: ["Gives up with an error", "warn"], try: ["Careful", "warn"] };
+const GROUP_ICON = { net: "outside", db: "shapes", files: "file", env: "config", procs: "script", services: "outside", storage: "page", handed: "hand", logs: "book", lib: "folder" };
+const STUB_OPEN = "\u27e8", STUB_CLOSE = "\u27e9";
+
+/** A value as Walk it shows it. A stand-in is written \u27e8like this\u27e9 and drawn as a chip; one can hold others. */
+function val(text) {
+  const root = h("code.wk-v"), stack = [root];
+  let buf = "";
+  const flush = () => { if (buf) { stack[stack.length - 1].append(buf); buf = ""; } };
+  for (const ch of String(text ?? "")) {
+    if (ch === STUB_OPEN) { flush(); const s = h("span.stub"); stack[stack.length - 1].append(s); stack.push(s); }
+    else if (ch === STUB_CLOSE && stack.length > 1) { flush(); stack.pop(); }
+    else buf += ch;
+  }
+  flush();
+  return root;
+}
 
 export class FunctionView {
   constructor(cx) {
@@ -51,7 +67,7 @@ export class FunctionView {
     if (s.kind === "class" || s.members?.length && !s.params) return [has && ["parts", "Parts"], ["calls", "Links"], ["python", "In Python"], s.concepts.length && ["ideas", "Ideas in it"]].filter(Boolean);
     if (["interface", "type", "enum", "struct", "trait"].includes(s.kind)) return [has && ["parts", "Parts"], ["calls", "Links", "Who uses it and what it uses"]].filter(Boolean);
     if (s.kind === "variable" || s.kind === "constant") return [["calls", "Links", "Who uses it and what it uses"]];
-    return [["gist", "In short", "What it does, what it needs, what it changes and what it gives back"], ["steps", "Steps", "A flowchart of every step, which you can walk through"], ["data", "Data", "Which step's values feed which other step"], ["calls", "Links", "Who calls it and what it calls, drawn as a graph"], ["python", "In Python", "The same steps written the way Python would"], s.concepts.length && ["ideas", "Ideas in it", "The programming ideas it uses, each explained"]].filter(Boolean);
+    return [["gist", "In short", "What it does, what it needs, what it changes and what it gives back"], ["steps", "Steps", "A flowchart of every step, which you can walk through"], ["walkit", "Walk it", "Follow it with example inputs: what it would call, the data it reads, which way each choice goes. Nothing from the repository runs."], ["data", "Data", "Which step's values feed which other step"], ["calls", "Links", "Who calls it and what it calls, drawn as a graph"], ["python", "In Python", "The same steps written the way Python would"], s.concepts.length && ["ideas", "Ideas in it", "The programming ideas it uses, each explained"]].filter(Boolean);
   }
 
   head() {
@@ -191,6 +207,110 @@ export class FunctionView {
     ways[0]?.focus({ preventScroll: true });
   }
 
+  // ------------------------------------------------------------------------- walk it
+
+  /** Follow it with example inputs. CodeLens's own interpreter reads the code line by line; whatever would come from
+   *  outside (an input left empty, a request, a database, a file, a setting) is a stand-in named after where it came from.
+   *  Nothing from the repository runs, so nothing can be sent or written. */
+  walkit() {
+    const st = this.wk?.sid === this.sid ? this.wk : (this.wk = { sid: this.sid, inputs: Object.create(null), flips: Object.create(null) });
+    into(this.main, async mine => {
+      const r = await this.cx.p.post("walk", { sid: this.sid, inputs: st.inputs, flips: st.flips });
+      if (!mine()) return;
+      return this.walked(r, st);
+    }, "Walking it with stand-ins\u2026");
+  }
+
+  walked(r, st) {
+    const cx = this.cx, again = () => this.walkit();
+    if (r.error) return notice("This one cannot be walked", r.error);
+    const spot = line => line ? [line, 0, line, 999] : null;
+    const go = (p, line) => () => line && cx.show(p, spot(line));
+    const odd = p => p.kind === "star" || p.kind === "starstar";
+    const flips = Object.keys(st.flips).length;
+
+    // the example inputs: typed, or left as stand-ins
+    const form = h("form.wk-in", { onsubmit: e => { e.preventDefault(); again(); } },
+      h("h3", "Example inputs"),
+      r.params.length ? h("div.wk-params", r.params.map(p => h("label.wk-param",
+        h("span.wk-name", h("code", p.name), p.type && h("span.soft", " : " + clip(p.type, 48))),
+        h("input", { type: "text", value: Object.hasOwn(st.inputs, p.name) ? st.inputs[p.name] : "", spellcheck: "false", autocomplete: "off", disabled: odd(p),
+          placeholder: odd(p) ? "any number of them: left as stand-ins" : p.default ? `empty: ${clip(p.default, 40)}` : `empty: a stand-in called ${p.name}`,
+          oninput: e => { st.inputs[p.name] = e.target.value; } }))))
+        : h("p.soft.small", "It takes no inputs."),
+      r.self && h("p.soft.small", "It belongs to an object, so CodeLens made one first the same way (its constructor, with stand-ins for what that needs): ", val(r.self)),
+      h("div.acts", button("Walk it again", again, { cls: "main", icon: "play" }),
+        flips > 0 && button(`Put back the ${plural(flips, "flipped choice")}`, () => { st.flips = Object.create(null); again(); }, { cls: "btn", icon: "again" })),
+      r.params.length > 0 && h("p.soft.small", "Type an example the way the code would get it: a number, text in quotes, a list like [1, 2] or an object like {\"name\": \"Ada\"}. An empty one becomes a stand-in named after it, drawn ", val(STUB_OPEN + "like this" + STUB_CLOSE), ". What the code reads from a stand-in is listed under ", h("b", "The shape of its data"), "."));
+
+    // how it ended
+    const nothing = r.returns === (r.js ? "null" : "None");
+    const end = r.stopped ? h("p.wk-end.stop", icon("warn", 13), r.stopped)
+      : r.throws != null ? h("p.wk-end.bad", icon("warn", 13), "It stops with an error: ", val(r.throws))
+      : h("p.wk-end", icon("check", 13), nothing ? "It gives nothing back." : ["It gives back ", val(r.returns)]);
+
+    // what it would call
+    const own = r.calls.filter(c => !c.setup), setup = r.calls.filter(c => c.setup);
+    const by = list => r.groups.map(([k, t]) => [k, t, list.filter(c => c.group === k)]).filter(g => g[2].length);
+    const text = c => c.read ? c.name : `${c.name}(${[...c.args, ...Object.entries(c.kw).map(([k, v]) => `${k}=${v}`)].join(", ")})`;
+    const call = c => points(h("button.wk-call", { type: "button", onclick: go(c.path, c.line), title: `${c.path}, line ${c.line}` }, val(text(c)),
+      h("span.wk-meta", c.n > 1 && `${c.n}\u00d7 `, c.via ? ["in ", h("b", c.via)] : `line ${c.line}`)), c.path, spot(c.line));
+    const quiet = k => ["handed", "lib", "logs"].includes(k);
+    const group = ([k, t, cs]) => k === "env"
+      ? h("details.g-group", { open: true }, h("summary", icon("config", 13), h("b", "Settings it reads"), h("span", cs.length)),
+        h("p", "Read from the environment: set where the program runs, not in the code."),
+        h("div.wk-chips", cs.map(c => points(h("button.chip", { type: "button", onclick: go(c.path, c.line), title: c.via ? `read in ${c.via}` : `line ${c.line}` },
+          c.read ? c.name.replace(/^(process\.env|import\.meta\.env|os\.environ)\./, "") : text(c)), c.path, spot(c.line)))))
+      : h("details.g-group", { open: !quiet(k) || cs.length <= 5 }, h("summary", icon(GROUP_ICON[k] || "outside", 13), h("b", t), h("span", cs.length)),
+        k === "handed" && h("p", "Methods used on an input or on something a call gave back. What they do depends on what is really passed in."),
+        h("ul.wk-calls", cs.slice(0, 80).map(c => h("li", call(c)))), cs.length > 80 && h("p", `The first 80 of ${cs.length} are listed.`));
+    const outside = own.filter(c => !quiet(c.group)).length;
+    const calls = h("section", h("h3", "What it would call"),
+      own.length ? h("div.g-groups", by(own).map(group)) : h("p.soft.small", "Nothing outside the repository: it only works things out."),
+      setup.length > 0 && h("details.g-group.wk-setup", h("summary", icon("class", 13), h("b", "While making the object it belongs to"), h("span", setup.length)),
+        h("p", "Calls its constructor made before this method ran."), h("ul.wk-calls", setup.slice(0, 60).map(c => h("li", call(c))))));
+
+    // the shape of the data
+    const whose = x => x.kind === "input" ? ["The input ", h("code", x.label)] : x.kind === "made" ? ["To make its object: ", h("code", x.label)] : ["What ", val(x.call || x.label), " gives back"];
+    const shapes = h("section", h("h3", "The shape of its data"),
+      r.shapes.length ? [h("p.soft.small", "Only the fields this walk reads, so the least the data must have, not all it may hold."),
+        h("div.wk-shapes", r.shapes.map(x => h("div.wk-shape", h("p", whose(x)),
+          h("ul.wk-fields", x.fields.map(f => h("li", h("code", f.at), f.is && h("span.wk-is", f.is), f.uses.length > 0 && h("span.soft", ` uses ${f.uses.join(", ")}`)))))))]
+        : h("p.soft.small", "It reads no fields from its inputs or from what it gets back."));
+
+    // line by line
+    const flip = (key, v) => { st.flips[key] = !v; again(); };
+    const took = x => x.kind === "loop" ? (x.took ? "goes round" : "skips it") : x.took ? "yes" : "no";
+    const lines = h("section", h("h3", "Line by line"),
+      r.steps.length ? h("ol.wk-lines", r.steps.map(x => h("li" + (x.guess ? ".guess" : ""),
+        points(h("button.wk-ln", { type: "button", onclick: go(r.path, x.line) }, h("span.n", String(x.line)), h("code", x.text)), r.path, spot(x.line)),
+        h("div.wk-what",
+          "took" in x && h("span.wk-took." + (x.took ? "yes" : "no"), took(x)),
+          x.guess && [h("span.soft.small", Object.hasOwn(st.flips, x.guess) ? "flipped" : "a guess"), button("Flip it", () => flip(x.guess, x.guessed), { cls: "quiet", title: "Take the other way and walk it again" })],
+          (x.made || []).map(([k, v]) => h("span.wk-made", h("code", k), " = ", val(v))),
+          x.returns != null && h("span.wk-made", "gives back ", val(x.returns)),
+          x.throws != null && h("span.wk-made.bad", "stops with ", val(x.throws)),
+          x.again > 0 && h("span.soft.small", `and ${plural(x.again, "more time")}, going round`)))))
+        : h("p.soft.small", r.empty ? "Its body is empty: it does nothing when run." : "No line of it was reached."),
+      r.more > 0 && h("p.soft.small", `${plural(r.more, "more line")} went by after these (a loop going round).`));
+
+    // the guesses deeper down, and the repository's own functions it went into
+    const deep = r.branches.filter(b => !b.here);
+    const guesses = deep.length > 0 && h("details.g-group", h("summary", icon("config", 13), h("b", "Guesses inside the functions it calls"), h("span", deep.length)),
+      h("p", "Choices that hung on a stand-in. Flip one to take the other way."),
+      h("ul.wk-guesses", deep.map(b => h("li", points(h("button.link", { type: "button", onclick: go(b.path, b.line) }, val(b.label)), b.path, spot(b.line)),
+        h("span.soft.small", ` ${base(b.path)}:${b.line} `), choices([["true", "Yes"], ["false", "No"]], String(b.value), v => { st.flips[b.key] = v === "true"; again(); }, b.label)))));
+    const inside = r.inside.length > 0 && h("div.road", h("span.soft.small", "Into the repository's own functions: "),
+      r.inside.map(x => points(h("button.chip", { type: "button", onclick: () => this.into(x.sid), title: `${x.path}, line ${x.line}` }, x.qual, x.n > 1 && h("span.soft", ` ${x.n}\u00d7`)), x.path, spot(x.line))));
+
+    const sum = `It went through ${plural(r.steps.length + r.more, "line")}${outside ? ` and would reach outside the program ${plural(outside, "time")}` : ", without reaching outside the program"}.`;
+    return h("div.scroll.gist.wk",
+      h("section", h("p.wk-sum", sum), end, inside),
+      h("section", form), calls, shapes, lines,
+      (guesses) && h("section", guesses),
+      h("section", h("p.soft.small", "Nothing from the repository ran. CodeLens's own interpreter read the code line by line, with stand-ins for what comes from outside, so a call is listed, never made. A choice that hangs on a stand-in is a guess, so this is one way through, not the only one.")));
+  }
+
   // ---------------------------------------------------------------------------- data
 
   data() {
@@ -222,7 +342,7 @@ export class FunctionView {
       fill(this.side, choices([["1", "One step"], ["2", "Two"], ["3", "Three"]], depth, k => { pref.set("reach", k); this.calls(); }, "How far to look"));
       const g = h("div", { style: { display: "flex", "flex-direction": "column", height: c.nodes.length > 12 ? "72%" : "58%", "flex": "none", "border-bottom": "1px solid var(--line)" } }, this.graph.el);
       const label = x => x.kind === "module" ? base(x.path) : x.kind === "method" && x.qual ? x.qual : x.name;
-      const row = (x, test, twin) => h("li", points(h("button.row", { type: "button", onclick: () => x.use ? this.cx.show(x.use.path, x.use.span) : this.cx.fn(x.sid, x.path, x.span), ondblclick: () => this.cx.fn(x.sid, x.path, x.span), title: x.conf === 0 ? "A guess: only the name fits" : `${x.path}, line ${x.use?.span[0] ?? x.span[0]}` }, tile(x.role, x.kind), h("b", label(x), twin && h("span.place", " ", x.path.split("/").slice(-2).join("/"))), h("span.where", [x.how === "part" && x.part ? `uses ${x.part}` : HOW[x.how] || "", x.times > 1 && ` ${x.times}×`, x.conf === 0 && " (guess)", test && " (test)"])), x.use?.path || x.path, x.use?.span));
+      const row = (x, test, twin) => h("li", points(h("button.row", { type: "button", onclick: () => x.use ? this.cx.show(x.use.path, x.use.span) : this.cx.fn(x.sid, x.path, x.span), ondblclick: () => this.cx.fn(x.sid, x.path, x.span), title: x.conf === 0 ? "A guess: only the name fits" : `${x.path}, line ${x.use?.span[0] ?? x.span[0]}` }, tile(x.role, x.kind), h("b", label(x), twin && h("span.place", " ", x.path.split("/").slice(-2).join("/"))), h("span.where", [x.how === "part" && x.part ? `uses ${x.part}` : HOW[x.how] || "", x.times > 1 && ` ${x.times}×`, (x.impls || []).length > 0 && ` (${x.impls.length} impl${x.impls.length === 1 ? "" : "s"})`, x.conf === 0 && " (guess)", test && " (test)"])), x.use?.path || x.path, x.use?.span || x.span), (x.impls || []).length > 0 && h("div.j-cands", h("span", "Could run: "), x.impls.map(m => h("button.tag", { type: "button", title: `${m.path}, line ${m.span[0]}`, onclick: () => this.cx.fn(m.sid, m.path, m.span) }, m.qual || m.name))));
       const box = (t, why, list, all = list.length) => {            // 40 rows, then a button for the rest of those sent
         const seen = new Map(); for (const x of list) seen.set(label(x), (seen.get(label(x)) || 0) + 1);
         const one = x => row(x, x.test, seen.get(label(x)) > 1);        // the same name twice: say where each is
@@ -232,6 +352,8 @@ export class FunctionView {
         return h("div", h("h3", t, " ", h("span", all || "")), list.length ? [ul, more || cut] : h("p.soft", why));
       };
       fill(this.main, h("div.scroll", { style: { display: "flex", "flex-direction": "column" } }, c.nodes.length > 1 && g, h("div.lists", box("Who uses it", /^use\w+ callback$/.test(s.name) ? ["React runs it, not other code: it is handed to ", h("code", s.name.split(" ")[0]), "."] : / callback$/.test(s.name) ? ["It is handed to ", h("code", s.name.slice(0, -9)), ", which runs it when the time comes. No line here calls it by name."] : /^test/i.test(s.name) && /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$/.test(s.path) ? "The test runner finds it by its name and runs it. No line here calls it." : (s.decorators || []).includes("Test") ? ["The test runner finds it by its ", h("code", "@Test"), " mark and runs it. No line here calls it."] : (s.decorators || []).includes("FXML") ? ["Marked ", h("code", "@FXML"), ": a JavaFX screen layout (an .fxml file) names it, to run when that part of the screen is used. No line here calls it."] : (s.decorators || []).includes("Override") ? ["Marked ", h("code", "@Override"), ": it takes the place of the method with the same name in the class it is built on, so whatever calls that one (often the framework) runs this instead."] : /^__\w+__$/.test(s.name) && s.kind === "method" ? "Python runs it by itself when the object is used that way (In short says when), so no line calls it by name." : s.name === "__all__" ? ["Python reads it: ", h("code", "from … import *"), " brings in only the names listed here."] : s.name === "__version__" ? "Packaging tools and people read it to tell which version this is. No line here needs it." : /(^|\/)docs?\/(source\/)?conf\.py$/.test(s.path) && s.kind === "variable" ? "Sphinx reads this setting by its name when it builds the documentation. No line here reads it." : ["function", "method", "component", "hook"].includes(s.kind) ? "Nothing in this repository uses it directly. It may be started by a framework, by a person, or not at all." : (s.members || []).some(m => (m.decorators || []).includes("FXML")) ? ["Its methods are marked ", h("code", "@FXML"), ": a JavaFX screen layout (an .fxml file) names it as the code behind that screen, and JavaFX makes it. No Java line here does."] : (s.members || []).some(m => m.name === "main") && /\.java$/.test(s.path) ? ["It holds ", h("code", "main"), ", where Java starts the program: it is run by name from the command line, not used by other code."] : "Nothing else in this repository says its name. Another program may use it, or nothing does any more.", s.callers, s.callers_all), box("What it uses", "It uses nothing else from this repository.", s.callees, s.callees_all),
+        (s.implementations || []).length > 0 && box("Implemented or overridden by", "", s.implementations),
+        (s.overrides || []).length > 0 && box("Overrides", "", s.overrides),
         c.libraries.length > 0 && h("div", h("h3", "From outside"), h("p", c.libraries.map((l, i) => [i ? " " : "", h("code", l)]))))));
       if (c.nodes.length < 2) return;
       this.graph.opt = { ...this.graph.opt, dir: "LR", fit: "all", gap: [12, 60], floor: .6, path: null };

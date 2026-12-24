@@ -558,6 +558,19 @@ class Learn:
         subs = [self.idea_chapter(k, g) for g in sorted(split, key=lambda g: g["line"])]   # in the author's order
         return subs + [main] if k in self.door_of else [main] + subs
 
+    def _warm(self, sp, unit_keys):
+        """Warm Spotter tokens grouped by file path so Project._lru never thrashes across unsorted units."""
+        by_path = {}
+        for k in unit_keys:
+            if k in self.units:
+                for sid in self.units[k]["sids"]:
+                    s = self.lk.symbols.get(sid)
+                    if s is not None:
+                        by_path.setdefault(s.path, []).append(sid)
+        for path in sorted(by_path):
+            for sid in by_path[path]:
+                sp.tokens(sid)
+
     def strength(self, sp, k) -> dict:
         """{idea: how many of the unit's parts show it}. A printer only shows an idea's data (etcdctl printing leases), so
         it is never where the idea is taught."""
@@ -584,11 +597,12 @@ class Learn:
         event loop, its snapshots, its log): a part becomes a chapter too when it is clearly the home of an idea, one that no
         chosen part shows or shows far less. The parts that are home to most ideas come first."""
         big = lambda i: not IDEAS[i]["minor"] and not IDEAS[i]["general"]
+        pool = sorted((k for k in rest if k not in keep and not self.helper(k)), key=lambda k: -score[k])[:POOL]
+        self._warm(sp, set(keep) | set(pool))
         best = {}
         for k in keep:
             for i, s in self.strength(sp, k).items():
                 best[i] = max(best.get(i, 0), s)
-        pool = sorted((k for k in rest if k not in keep and not self.helper(k)), key=lambda k: -score[k])[:POOL]
         got = {k: {i: s for i, s in self.strength(sp, k).items() if big(i)} for k in pool}
         gain = lambda k: [i for i, s in got[k].items() if not best.get(i) or s > 2 * best[i]]
         out = set()
@@ -688,6 +702,7 @@ class Learn:
         if not chosen:
             return None
         n = {k: i + 1 for i, k in enumerate(chosen)}
+        self._warm(sp, chosen)
         self.home = self.homes(sp, chosen)
         chapters = [c for k in chosen for c in self.with_ideas(k, n, sp, taught)]
         chapters += [c for c in (self.helpers(), self.tests()) if c]

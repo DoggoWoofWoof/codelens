@@ -237,6 +237,18 @@ class Journey:
         steps, left = best
         for st in steps:
             st["tools"] = [self.lk.symbols[x].name for x in self.w.tools.get(st["run"], ())[:6]] if st["run"] else []
+            cands = []
+            if st["run"] and st["run"] in self.lk.symbols:
+                seen_c = set()
+                for e in self.lk.out.get(st["run"], ()):
+                    if e.kind in CALLS or e.dst in self.lk.table_targets:
+                        for m in self.lk.dispatch_targets(e.dst):
+                            if m not in seen_c:
+                                seen_c.add(m)
+                                ms = self.lk.symbols[m]
+                                cands.append({"sid": m, "name": self.name(ms), "path": ms.path, "span": ms.span})
+            if cands:
+                st["candidates"] = cands[:8]
             if st["later"]:
                 st["say"] = self.say(st["run"]) if st["run"] else ""
             elif self.drawn(st["run"]):
@@ -313,12 +325,19 @@ def inner(p, sid: str) -> str:
 
 
 def pages(p, have: set) -> list:
-    """The pages of a web app the framework draws for an address (Next, React Router, Expo): each one an action."""
+    """The pages of a web app the framework draws for an address (Next, React Router, Expo), or desktop screen actions (@FXML): each one an action."""
     out = []
     for g in sorted(p.web.pages, key=lambda g: (g.path.count("/"), g.path)):
         if g.kind in ("next", "router", "expo") and g.component in p.linker.symbols and g.component not in have and not is_test(g.file):
             have.add(g.component)
             out.append({"sid": g.component, "name": g.path, "kind": "page", "path": g.file, "why": f"the page at the address `{g.path}`: the framework draws it"})
+    if not out:
+        fxml = [s for s in p.linker.symbols.values()
+                if "FXML" in s.decorators and s.id not in have and not is_test(s.path) and any(e.kind in CALLS for e in p.linker.out.get(s.id, ()))]
+        fxml.sort(key=lambda s: (-len(p.linker.out.get(s.id, ())), s.path, s.span[0]))
+        for s in fxml[:PAGES]:
+            have.add(s.id)
+            out.append({"sid": s.id, "name": s.qual or s.name, "kind": "page", "path": s.path, "why": "run from its JavaFX screen when the user triggers it"})
     return out[:PAGES]
 
 

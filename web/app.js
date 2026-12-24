@@ -17,13 +17,19 @@ import { LayersView } from "./blocks/layers.js";
 import { JourneyView } from "./blocks/journey.js";
 import { PracticeView } from "./blocks/practice.js";
 import { ChangeView } from "./blocks/change.js";
+import { EntitiesView } from "./blocks/entities.js";
+import { CourseView } from "./blocks/course.js";
+import { FeaturesView } from "./blocks/features.js";
 
 const VIEWS = {
   start: ["Start here", StartView],
+  course: ["Course", CourseView],
+  features: ["Features", FeaturesView, i => i.overview.has.requests],
   order: ["In order", OrderView],
   layers: ["Layers", LayersView],
   map: ["Map", MapView],
   journey: ["Actions", JourneyView],
+  entities: ["Data & State", EntitiesView, i => i.overview.has.entities],
   function: ["Function", FunctionView],
   variable: ["Variable", TraceView],
   practice: ["Practice", PracticeView],
@@ -71,11 +77,47 @@ class Desk {
     this.nav = h("nav.views", { "aria-label": "Views" }, Object.entries(VIEWS).filter(([, v]) => !v[2] || v[2](info)).map(([k, v]) => { const b = h("button", { type: "button", onclick: () => this.go({ v: k }) }, h("span", v[0])); b.key = k; return b; }));
     this.desk = h("div.desk" + (pref.get("tree", true) ? "" : ".no-tree"), this.tree.el, this.grip("--tree", 150, 480, 1), this.stage, this.grip("--right", 300, 1400, -1), this.reader.el);
     for (const k of ["--tree", "--right"]) { const v = pref.get("size" + k); if (v) this.desk.style.setProperty(k, v + "px"); }
+    this.reloadBtn = button("", () => this.reload(), { icon: "again", title: "Reload repository from disk or GitHub", cls: "quiet" });
+    this.reloadNote = h("span.re-note.soft.small", { hidden: true });
     this.el = h("div.shell", h("header.top",
       h("a.brand", { href: "#", title: "Open another repository", "aria-label": "CodeLens" }, h("img", { src: "web/icon.svg", alt: "" }), h("span", "CodeLens")),
-      h("div.repo", button("", () => this.files(), { icon: "tree", title: "Show or hide the files", cls: "quiet" }), h("span", { title: info.overview.origin }, info.overview.name)),
+      h("div.repo", button("", () => this.files(), { icon: "tree", title: "Show or hide the files", cls: "quiet" }), h("span", { title: info.overview.origin }, info.overview.name), this.reloadBtn, this.reloadNote),
       this.nav,
       h("div.tools", h("button.find", { type: "button", onclick: () => this.search(), "aria-label": "Search" }, icon("search"), h("span", "Search"), h("kbd", "Ctrl K")), button("", theme, { icon: "theme", title: "Light or dark", cls: "quiet" }))), this.desk, this.seek.el);
+  }
+
+  async reload() {
+    if (this.reloading) return;
+    this.reloading = true;
+    const b = this.reloadBtn, note = this.reloadNote;
+    let failed = false;
+    b.disabled = true;
+    b.classList.add("spin");
+    note.hidden = false;
+    note.textContent = "Reloading…";
+    try {
+      const origin = this.info.overview.origin;
+      const say = s => { if (s?.stage) note.textContent = s.stage; };
+      let res = await engine.reload(this.p.id, origin, say);
+      if (res?.big) res = await engine.reload(this.p.id, origin, say, true);
+      const id = res?.id || this.p.id;
+      const info = await new Project(id).get("overview");
+      const now = { ...this.now, id };
+      cx = new Desk(id, info);
+      fill(app, cx.el);
+      if (id !== this.p.id) write(now, true);
+      cx.render(now);
+    } catch (e) {
+      failed = true;
+      console.error(e);
+      note.hidden = false;
+      note.textContent = e?.message || "Could not reload";
+      setTimeout(() => { if (note.isConnected && !this.reloading) note.hidden = true; }, 5000);
+    } finally {
+      this.reloading = false;
+      if (b.isConnected) { b.disabled = false; b.classList.remove("spin"); }
+      if (!failed && note.isConnected) note.hidden = true;
+    }
   }
 
   search() { this.seek.open(); }

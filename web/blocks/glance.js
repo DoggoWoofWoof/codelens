@@ -76,7 +76,7 @@ export function drawGlance(cx, g) {
       hi.hot.length > 0 && h("ul.rows", hi.hot.slice(0, 5).map(f => h("li", h("button.row", { type: "button", onclick: () => cx.go({ v: "map", at: f.path, f: f.path, l: null }) }, tile("logic", "file"), h("b", base(f.path), " ", h("span.place", f.path.split("/").slice(-3, -1).join("/"))), h("span.where", `changed ${plural(f.n, "time")}`))))),
       hi.recent.length > 0 && h("details.g-group", h("summary", icon("clock", 13), h("b", "Lately"), h("span", plural(hi.recent.length, "change"))),
         h("ul.g-log", hi.recent.map(c => h("li", h("span.soft.num", c.date), " ", c.subject, h("span.soft.small", ` (${plural(c.nfiles, "file")})`)))))]
-      : [h("p.g-line", "Git keeps the reasons: each change says what it did, and blame says which change wrote a line. This page cannot run git."),
+      : [h("p.g-line", "Git keeps the reasons: each change says what it did, and blame says which change wrote a line. " + (gh ? "A copy from GitHub comes without them." : "No .git folder was found here to read them from.")),
         h("p.g-line", gh ? "Its history is on GitHub. To see what a past change touched here, open it there, add .diff to its address, and paste that into Check a change."
           : ["In the repository, ", h("code", "git log --stat -n 20"), " lists the last changes, and ", h("code", "git show <id>"), " shows one. Paste one into Check a change to see what it touched here."]),
         gh && h("a.link", { href: `${o.origin}/commits`, target: "_blank", rel: "noopener" }, "Its history on GitHub ", icon("next", 10))],

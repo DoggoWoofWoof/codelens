@@ -317,6 +317,9 @@ def check(project, body, rest=""):
     which = str(body.get("git") or "")
     if which:
         text = from_git(project, which)
+        if not text.strip():
+            return {"error": "Git shows no uncommitted change here: the files are as the last commit left them." if which == "work"
+                    else "That change could not be read from git here."}
     if not text.strip():
         return {"error": "There is no change in that text. Paste a diff: the lines starting with + and -, with their file names."}
     out = Change(project, text).to_json()
@@ -326,16 +329,40 @@ def check(project, body, rest=""):
 
 
 def from_git(project, which: str) -> str:
-    if not (project.root / ".git").exists():
+    """`git diff HEAD` ("work") or `git show` of a commit. Git is asked where it can be; where it cannot (the browser, a
+    computer without git, a folder git refuses), .git is read directly. Files that look like secrets are left out."""
+    if which not in ("work", "last") and not re.fullmatch(r"[0-9a-f]{4,40}", which):
         return ""
+    if (project.root / ".git").exists():
+        try:
+            from ..ingest import git
+            if which == "work":
+                r = git("diff", "HEAD", "--no-color", "--no-ext-diff", cwd=project.root, timeout=60)
+            else:
+                r = git("show", "--no-color", "--no-ext-diff", "--format=medium", "HEAD" if which == "last" else which, cwd=project.root, timeout=60)
+            if r.returncode == 0:
+                return without_secrets(r.stdout)
+        except Exception:
+            pass
     try:
-        from ..ingest import git
+        from .gitread import repo_of
+        repo = repo_of(project)
+        if repo is None:
+            return ""
+        repo._packs = repo._refs = None
+        return repo.work_diff() if which == "work" else repo.show("HEAD" if which == "last" else which)
     except Exception:
         return ""
-    if which == "work":
-        r = git("diff", "HEAD", "--no-color", "--no-ext-diff", cwd=project.root, timeout=60)
-    elif which == "last" or re.fullmatch(r"[0-9a-f]{4,40}", which):
-        r = git("show", "--no-color", "--no-ext-diff", "--format=medium", "HEAD" if which == "last" else which, cwd=project.root, timeout=60)
-    else:
-        return ""
-    return r.stdout if r.returncode == 0 else ""
+
+
+def without_secrets(text: str) -> str:
+    """A diff without the files that look like secrets (.env, keys)."""
+    from ..ingest import SECRET
+    out, keep = [], True
+    for ln in text.split("\n"):
+        if ln.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.+?) b/(.+)$", ln)
+            keep = not (m and (SECRET.search(m.group(1)) or SECRET.search(m.group(2))))
+        if keep:
+            out.append(ln)
+    return "\n".join(out)

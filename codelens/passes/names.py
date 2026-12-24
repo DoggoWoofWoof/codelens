@@ -104,6 +104,8 @@ class FileFacts:
     web: dict = field(default_factory=dict)          # filled by passes/routes.py
     loose: list = field(default_factory=list)        # go, rust: [(method id, its type)] when the type is in another file
     impls: list = field(default_factory=list)        # rust: [(type, trait ref, trait name)], `impl Trait for Type`
+    dispatch_tables: dict = field(default_factory=dict)  # var sid -> [target ref, ...]
+    events: list = field(default_factory=list)       # ("on"|"emit", owner sid, event name, target ref | None, span)
 
 
 class Env:
@@ -735,11 +737,21 @@ class NamePass:
                         elif not isinstance(k, ir.Const):
                             self.expr(k, env)
                         self.expr(v, env)
+                trefs = [("sym", v.fn.sid) if isinstance(v, ir.Lambda) and v.fn.sid else self.ref(v, env)
+                         for k, v in value.items if isinstance(k, ir.Const) and (isinstance(v, ir.Lambda) or isinstance(v, (ir.Name, ir.Attr)))]
+                trefs = [r for r in trefs if r is not None]
+                if len(trefs) >= 2:
+                    self.facts.dispatch_tables[holder.id] = trefs
                 ref = ("sym", holder.id)
                 self.target(s.targets[0], env, declare=False, ref=ref)
                 return
         if value is not None:
             self.expr(value, env)
+            if isinstance(value, ir.DictLit) and sym is not None:
+                trefs = [self.ref(v, env) for k, v in value.items if isinstance(k, ir.Const) and isinstance(v, (ir.Name, ir.Attr))]
+                trefs = [r for r in trefs if r is not None]
+                if len(trefs) >= 2:
+                    self.facts.dispatch_tables[sym.id] = trefs
         for t in s.targets:
             if s.op != "=":
                 self.expr(t, env)
@@ -849,9 +861,10 @@ class NamePass:
         return sym
 
     def body(self, fn, fenv, outer):
+        def_env = Env(outer, "block", fenv.owner, cls=fenv.cls)
         for i, p in enumerate(fn.params):
             if p.default is not None:
-                self.expr(p.default, outer)
+                self.expr(p.default, def_env)
             tref = self.type_ref(p.type, outer) if p.type else None
             if i == 0 and fenv.cls and self.py and p.name in ("self", "cls"):
                 tref = ("inst", ("sym", fenv.cls))
@@ -861,7 +874,7 @@ class NamePass:
                 self.bind(fenv, x.id, "param", span=x.span, ref=tref if isinstance(p.target, ir.Name) else None)
             for x in ir.walk(p.target):
                 if isinstance(x, ir.DefaultPat):
-                    self.expr(x.default, outer)
+                    self.expr(x.default, def_env)
         if self.py:
             for p in fn.params:
                 self.hint_sites(p.type, fenv, p.span)
@@ -967,6 +980,19 @@ class NamePass:
                     self.lambda_(v, env, None, None, label=k)
                 else:
                     self.expr(v, env)
+            if e.args and name in ("on", "once", "addEventListener", "subscribe", "listen", "emit", "dispatchEvent", "trigger", "publish"):
+                a0 = e.args[0]
+                if isinstance(a0, ir.Call) and isinstance(a0.fn, ir.Name) and a0.fn.id == "CustomEvent" and a0.args:
+                    a0 = a0.args[0]
+                ev = a0.value.strip() if isinstance(a0, ir.Const) and a0.type in ("str", "char") and isinstance(a0.value, str) else ""
+                if 1 <= len(ev) <= 64 and "\n" not in ev:
+                    if name in ("on", "once", "addEventListener", "subscribe", "listen") and len(e.args) >= 2:
+                        cb = e.args[1]
+                        cref = ("sym", cb.fn.sid) if isinstance(cb, ir.Lambda) and cb.fn.sid else self.ref(cb, env) if isinstance(cb, (ir.Name, ir.Attr)) else None
+                        if cref is not None:
+                            self.facts.events.append(("on", env.owner, ev, cref, e.span))
+                    elif name in ("emit", "dispatchEvent", "trigger", "publish"):
+                        self.facts.events.append(("emit", env.owner, ev, None, e.span))
             return
         if isinstance(e, ir.Match):
             self.expr(e.x, env)

@@ -401,32 +401,51 @@ def _child_fields(cls) -> tuple:
     return got
 
 
-def _flat(v) -> Iterator[Node]:
+def _collect(v, out: list):
     if isinstance(v, Node):
-        yield v
-    elif isinstance(v, (list, tuple)):
+        out.append(v)
+    elif type(v) is list or type(v) is tuple:
         for x in v:
-            if isinstance(x, (Node, list, tuple)):
-                yield from _flat(x)
+            if isinstance(x, Node):
+                out.append(x)
+            elif type(x) is list or type(x) is tuple:
+                _collect(x, out)
 
 
-def children(node: Node) -> Iterator[Node]:
+def children(node: Node) -> list[Node]:
     """Direct child nodes in source order (as far as the field order allows)."""
+    out: list[Node] = []
     for name in _child_fields(type(node)):
         v = getattr(node, name)
-        if isinstance(v, (Node, list, tuple)):
-            yield from _flat(v)
+        if isinstance(v, Node):
+            out.append(v)
+        elif type(v) is list or type(v) is tuple:
+            _collect(v, out)
+    return out
 
 
 def walk(node, into_functions: bool = True) -> Iterator[Node]:
     """Every node below `node`, itself included. Accepts a list of nodes as well."""
-    stack = list(reversed(node)) if isinstance(node, list) else [node]
+    stack = list(reversed(node)) if type(node) is list else [node]
+    pop = stack.pop
+    extend = stack.extend
+    append = stack.append
     while stack:
-        n = stack.pop()
+        n = pop()
         yield n
         if not into_functions and isinstance(n, (Function, Class)):
             continue
-        stack.extend(reversed(list(children(n))))
+        kids: list[Node] = []
+        for name in _child_fields(type(n)):
+            v = getattr(n, name)
+            if isinstance(v, Node):
+                kids.append(v)
+            elif type(v) is list or type(v) is tuple:
+                _collect(v, kids)
+        if len(kids) == 1:
+            append(kids[0])
+        elif kids:
+            extend(reversed(kids))
 
 
 def target_names(t: Optional[Node]) -> list:

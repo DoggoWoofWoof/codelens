@@ -22,7 +22,13 @@ from .layers import layers
 from .tour import entry_points, is_test
 
 ROUND = 10
-KINDS = ("calls", "caller", "where", "doc", "layer", "method", "route", "door")
+KINDS = ("calls", "caller", "where", "doc", "layer", "method", "route", "door", "outside")
+OUTSIDE_ASK = {
+    "net": "talks over the network", "db": "reads or writes a database", "files": "reads or writes files on disk",
+    "env": "reads settings from the environment", "proc": "starts another program", "hw": "reads hardware devices",
+    "storage": "reads or writes browser storage", "mail": "sends email or messages",
+}
+OUTSIDE_TEXT = re.compile(r"\b(fetch|axios|request|urlopen|open|read_text|read_bytes|write_text|write_bytes|getenv|environ|execute|query|SELECT|INSERT|UPDATE|DELETE|subprocess|Popen|spawn|localStorage|sessionStorage|sendmail)\b")
 NAME = re.compile(r"^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*){0,2}$")
 FN = ("function", "method", "component", "hook")
 CALLED = re.compile(r"([A-Za-z_$][\w$]*)\s*\(")
@@ -152,6 +158,8 @@ class Practice:
         if kind == "door":
             from .journey import doors
             return [d["path"] for d in doors(self.p) if d.get("kind") != "route"] if len(self.files) >= 5 else []
+        if kind == "outside":
+            return sorted(self._outside()[0])
         return []
 
     def ask(self, kind, subject, rnd):
@@ -274,6 +282,33 @@ class Practice:
             ask, rest = ("Which of these files is a way into the program: a place where it starts?",
                          "The other three are brought in by other files, so they run only when something else uses them.")
         return self.make(rnd, "door", ask, file(path), [file(f) for f in wrong], f"`{path}` {d['why']}. {rest}", {"path": path, "span": None}, d["sid"], path)
+
+    def _outside(self):
+        if not hasattr(self, "_out"):
+            from .glance import Glance, glance
+            glance(self.p)
+            g = self.p.once("glance_obj", lambda: Glance(self.p))
+            outside_sids = set(g.outside_all)
+            picks = {}
+            for sid in self.ok:
+                if self.sym(sid).kind not in FN:
+                    continue
+                hits = [(k, title, why) for k, title, why in g.outside_all.get(sid, ()) if k in OUTSIDE_ASK]
+                if hits:
+                    picks[sid] = hits
+            self._out = (picks, outside_sids)
+        return self._out
+
+    def ask_outside(self, sid, rnd):
+        picks, outside_sids = self._outside()
+        s = self.sym(sid)
+        key, _, why = rnd.choice(sorted(picks[sid]))
+        wrong = self.near(rnd, s, outside_sids | {sid},
+                          fine=lambda x: x.id not in outside_sids and not (self.callees[x.id] & outside_sids) and not OUTSIDE_TEXT.search(self.text(x)))
+        return self.make(rnd, "outside", f"Which of these reaches outside the program ({OUTSIDE_ASK[key]})?",
+                         self.choice(s), [self.choice(w) for w in wrong],
+                         f"`{self.q(s)}` {why}. The other three stay inside the program's own code.",
+                         {"path": s.path, "span": s.span}, sid, sid)
 
     def runs(self, f) -> bool:
         got = self._runs.get(f)

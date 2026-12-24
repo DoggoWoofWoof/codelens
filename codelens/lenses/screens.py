@@ -299,13 +299,7 @@ class Session(Libraries):
             return super().refresh()
 
     def assume(self, node, env, label, guess):
-        """Someone who opens the sign-in page is not signed in yet."""
-        if self.mode != "event" and guess and re.search(r"/(log-?in|sign-?in|sign-?up|register|auth|forgot|welcome)\b", self.url, re.I) and re.search(r"token|user|auth|session|logged|signed|^me\b|account", label, re.I) and not re.search(r" (==|!=|is|is not|in|>|<) |loading|sign(Out|ed ?out)", label):
-            guess = False
-        return super().assume(node, env, label, guess)
-
-    def assume(self, node, env, label, guess):
-        """Someone who opens the sign-in page is not signed in yet."""
+        """Someone who opens the sign-in page is not signed in yet; someone opening an app route with role checks gets access unless flipped."""
         if self.mode != "event" and guess and re.search(r"/(log-?in|sign-?in|sign-?up|register|auth|forgot|welcome)\b", self.url, re.I) and re.search(r"token|user|auth|session|logged|signed|^me\b|account", label, re.I) and not re.search(r" (==|!=|is|is not|in|>|<) |loading|sign(Out|ed ?out)", label):
             guess = False
         return super().assume(node, env, label, guess)

@@ -150,11 +150,12 @@ class Project:
         except OSError:
             pass
 
-    def _build(self, path, text):
+    def _build(self, path, text, need_routes=True):
         file = parse(text.encode("utf-8"), path, ingest.ext_of(path))
         names = NamePass(file, text.split("\n"))
         names.run()
-        names.facts.web = routes.extract(file, names)
+        if need_routes:
+            names.facts.web = routes.extract(file, names)
         if path.endswith((".html", ".htm")):
             names.facts.loc = sum(1 for ln in script_mask(text).split("\n") if ln.strip())
             for src in re.findall(r"""<script\b[^>]*\bsrc\s*=\s*["']([^"'{]+|\{\{[^}]*filename\s*=\s*['"][^'"]+)""", text):
@@ -204,11 +205,11 @@ class Project:
             if self._big is not None and self._big.path == path:
                 return self._big
             text = ingest.read_source(self.root, path)
-            file, names = self._build(path, text)
+            file, names = self._build(path, text, need_routes=path not in self.facts)
             d = self._lru[path] = Detail(path, text, file, names)
             if len(text) > 200_000:
                 self._big = d
-            while len(self._lru) > 40:
+            while len(self._lru) > 80:
                 self._lru.popitem(last=False)
             return d
 

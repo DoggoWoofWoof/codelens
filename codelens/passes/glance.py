@@ -218,6 +218,8 @@ class Glance:
 
     def scan(self):
         """What the text says that no call shows: settings names, SQL, DELETE requests, server actions, tables."""
+        if hasattr(self, "_scanned"):
+            return self._scanned
         env, sql, tables, deletes, server, schema_files = defaultdict(list), defaultdict(list), {}, {}, [], []
         code = set(self.p.facts)
         for path, size in self.p.files:
@@ -251,7 +253,8 @@ class Glance:
                     deletes.setdefault(path, []).append(line_of(m.start()))
             if USE_SERVER.match(t):
                 server.append(path)
-        return env, sql, tables, deletes, server, schema_files
+        self._scanned = (env, sql, tables, deletes, server, schema_files)
+        return self._scanned
 
     # ------------------------------------------------------------- the answers
     def run(self):
@@ -461,24 +464,38 @@ class Glance:
 
 
 def history(p):
-    """Recent history, where git can be asked (the app on this computer, not the browser): the last changes and the files
-    that change most. Hooks and fsmonitor stay off, as everywhere CodeLens runs git."""
-    if not (p.root / ".git").exists():
+    """Recent history: the last changes and the files that change most. On this computer git is asked, with hooks and
+    fsmonitor off as everywhere CodeLens runs git. Where it cannot be (the browser, a computer without git, a folder git
+    refuses), .git is read directly (gitread.py)."""
+    log = None
+    if (p.root / ".git").exists():
+        try:
+            from ..ingest import git
+            r = git("-c", "diff.renames=false", "log", "-n", "300", "--date=short", "--format=@@%h%x1f%ad%x1f%s", "--name-only", cwd=p.root, timeout=30)
+            if r.returncode == 0:
+                log = []
+                for block in r.stdout.split("@@")[1:]:
+                    head, _, rest = block.partition("\n")
+                    sha, date, subject = (head.split("\x1f") + ["", ""])[:3]
+                    log.append({"sha": sha, "date": date, "subject": subject, "files": [f for f in rest.splitlines() if f.strip()]})
+        except Exception:
+            log = None
+    if log is None:
+        try:
+            from .gitread import repo_of
+            repo = repo_of(p)
+            log = repo.log(300) if repo else []
+        except Exception:                                  # a .git it cannot read: say nothing
+            log = []
+    if not log:
         return None
-    try:
-        from ..ingest import git
-        r = git("log", "-n", "300", "--date=short", "--format=@@%h%x1f%ad%x1f%s", "--name-only", cwd=p.root, timeout=30)
-    except Exception:                                      # no git here (the browser), or it failed: say nothing
-        return None
-    if r.returncode != 0 or not r.stdout.strip():
-        return None
+    from .course import generated
+    made = generated(p)                                # a tool rewrites these on every run: their churn says nothing about the work
     commits, hot = [], Counter()
-    for block in r.stdout.split("@@")[1:]:
-        head, _, rest = block.partition("\n")
-        sha, date, subject = (head.split("\x1f") + ["", ""])[:3]
-        files = [f for f in rest.splitlines() if f.strip()]
-        hot.update(f for f in files if f in p.facts)
-        commits.append({"sha": sha, "date": date, "subject": subject[:200], "files": files[:12], "nfiles": len(files)})
+    for c in log:
+        files = c["files"]
+        hot.update(f for f in files if f in p.facts and f not in made)
+        commits.append({"sha": c["sha"], "date": c["date"], "subject": c["subject"][:200], "files": files[:12], "nfiles": len(files)})
     return {"count": len(commits), "first": commits[-1]["date"] if commits else "", "last": commits[0]["date"] if commits else "",
             "recent": commits[:8], "hot": [{"path": f, "n": n} for f, n in hot.most_common(8)]}
 

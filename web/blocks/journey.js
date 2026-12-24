@@ -106,7 +106,9 @@ export class JourneyView {
           !s.line && s.how === "mount" && h("span.soft", prose(`run by React, which draws \`${s.from}\``)),
           s.tools?.length > 0 && h("span.soft", prose(` · uses ${s.tools.map(t => "`" + t + "`").join(", ")} along the way`)),
           s.later && button("Follow this action", () => cx.go({ v: "journey", act: s.run || s.sid }), { cls: "btn", icon: "next" }),
-          !kids && s.deeper > 0 && button("Follow from here", () => cx.go({ v: "journey", act: s.run || s.sid }), { cls: "btn", icon: "next" }))));
+          !kids && s.deeper > 0 && button("Follow from here", () => cx.go({ v: "journey", act: s.run || s.sid }), { cls: "btn", icon: "next" })),
+        s.candidates?.length > 0 && h("div.j-cands", h("span.soft.small", "Could go into: "),
+          s.candidates.map(c => points(h("button.chip", { type: "button", title: `${c.path}${c.span ? `, line ${c.span[0]}` : ""}: follow this implementation`, onclick: () => cx.go({ v: "journey", act: c.sid }) }, h("code", c.name)), c.path, c.span)))));
   }
 
   all() {

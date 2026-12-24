@@ -10,19 +10,23 @@ import re
 import stat
 import subprocess
 import tomllib
+from collections import defaultdict
 from pathlib import Path
 
 from .frontends import FRONTENDS, OTHER_LANGS
 
 HOME = Path(__file__).resolve().parent.parent / ".cache"
 OTHERS_PER_FOLDER = 25
-MAX_SOURCE = 1_000_000          # bytes; bigger "source" files are nearly always generated. A minified one is left out at any size
+MAX_SOURCE = 3_000_000          # bytes; bigger "source" files are nearly always generated. A minified one is left out at any size
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "env", "site-packages", "dist", "build", "out", ".next", ".nuxt", "target",
              "__pycache__", ".cache", ".idea", ".vscode", "coverage", ".pytest_cache", ".mypy_cache", ".ruff_cache", "bower_components",
              ".gradle", ".expo", ".turbo", "Pods", ".tox", "htmlcov", ".ipynb_checkpoints", "wandb", ".eggs",
              # other people's code copied in (Redis keeps jemalloc and Lua in deps/, Go programs keep libraries in vendor/)
              "deps", "vendor", "third_party", "third-party", "thirdparty", "3rdparty"}
+# Artifact/experiment dump directories skipped only when they grow large (>= DUMP_THRESHOLD files) alongside real code
+DUMP_DIRS = {"outputs", "output", "results", "checkpoints", "mlruns", "logs", "saved_models", "scratch", "scratchpad", "snapshots", "anon_snapshot"}
+DUMP_THRESHOLD = 40
 GENERATED = re.compile(r"(\.pb\.go|\.pb\.gw\.go|(^|/)(zz_generated[^/]*|bindata|[^/]*_gen)\.go|\.min\.(js|css)|\.bundle\.js|\.d\.ts|_pb2\.py|\.generated\.\w+|-lock\.json|\.lock)$", re.I)
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample|template)[^/]*)?|[^/]*\.(pem|key|pfx|p12)|id_rsa[^/]*|credentials\.json)$", re.I)
 
@@ -228,9 +232,62 @@ def choose(names, size) -> tuple[list, dict]:
     out, others, more = [], {}, {}
     names = set(names)
     copies = tuple(n[:-len("modules.txt")] for n in names if n.endswith("vendor/modules.txt"))          # go: copies of other people's packages
+
+    def dump_root(path: str) -> str | None:
+        parts = path.split("/")[:-1]
+        for i, part in enumerate(parts):
+            if part in DUMP_DIRS:
+                return "/".join(parts[:i + 1])
+        return None
+
+    dump_counts, non_dump_code = {}, 0
+    for n in names:
+        parts = n.split("/")[:-1]
+        if any(p in SKIP_DIRS for p in parts) or (copies and n.startswith(copies)):
+            continue
+        dr = dump_root(n)
+        if dr is not None:
+            dump_counts[dr] = dump_counts.get(dr, 0) + 1
+        elif ext_of(n) in FRONTENDS:
+            non_dump_code += 1
+    heavy_dumps = {d for d, cnt in dump_counts.items() if cnt >= DUMP_THRESHOLD} if non_dump_code >= 3 else set()
+
+    dup_groups = defaultdict(lambda: defaultdict(set))
+    for n in names:
+        parts = n.split("/")
+        if len(parts) < 2 or any(p in SKIP_DIRS for p in parts[:-1]) or (copies and n.startswith(copies)):
+            continue
+        if dump_root(n) in heavy_dumps:
+            continue
+        for depth in range(min(len(parts) - 1, 4)):
+            parent = "/".join(parts[:depth])
+            dup_groups[parent][parts[depth]].add("/".join(parts[depth + 1:]))
+    dup_roots: set[str] = set()
+    for parent, kids in dup_groups.items():
+        cands = [(c, rels) for c, rels in kids.items()
+                 if len(rels) >= 20 and sum(1 for r in rels if ext_of(r) in FRONTENDS) >= 8]
+        if len(cands) < 2:
+            continue
+        cands.sort(key=lambda x: (-len(x[1]), x[0]))
+        kept = []
+        for c, rels in cands:
+            if any(len(rels & krels) / min(len(rels), len(krels)) >= 0.75 for _, krels in kept):
+                dup_roots.add(f"{parent}/{c}" if parent else c)
+            else:
+                kept.append((c, rels))
+    dup_prefixes = tuple(r + "/" for r in sorted(dup_roots))
+
     for n in sorted(names):
         folder, _, _ = n.rpartition("/")
         if folder and any(part in SKIP_DIRS for part in folder.split("/")) or copies and n.startswith(copies):
+            continue
+        dr = dump_root(n)
+        if dr in heavy_dumps:
+            more[dr] = more.get(dr, 0) + 1
+            continue
+        if dup_prefixes and n.startswith(dup_prefixes):
+            hit = next(r[:-1] for r in dup_prefixes if n.startswith(r))
+            more[hit] = more.get(hit, 0) + 1
             continue
         if not language(n):                 # images, data, binaries: show a few per folder, count the rest
             k = others[folder] = others.get(folder, 0) + 1

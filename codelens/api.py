@@ -17,6 +17,10 @@ from .lenses.python_view import to_python
 from .lenses.tokens import file_view, tokens
 from .passes.change import check
 from .passes.glance import glance
+from .passes.course import course
+from .passes.features import features
+from .passes.tutor import tutor
+from .passes.walkit import walk as walk_it
 from .passes import graph
 from .passes.control import Chart
 from .passes.gist import gist
@@ -25,6 +29,7 @@ from .passes.walk import made_guide, walk
 from .passes.layers import layers
 from .passes.journey import journey
 from .passes.practice import practice
+from .passes.entities import entities
 from .passes.explain import Explainer
 from .passes.flow import Tracer
 from .passes.tour import overview, reading_list, tour
@@ -253,6 +258,9 @@ def picture(p, path: str) -> bool:
 READ = {
     "overview": get_overview,
     "glance": lambda p, q: glance(p),
+    "course": lambda p, q: course(p),
+    "features": lambda p, q: features(p),
+    "tutor": lambda p, q: tutor(p),
     "file": lambda p, q: file_view(p, q.get("path", "")),
     "symbol": get_symbol,
     "calls": lambda p, q: graph.neighbours(p, symbol(p, q.get("sid", "")).id, number(q, "up", 2, 0, 4), number(q, "down", 2, 0, 4)),
@@ -271,7 +279,20 @@ READ = {
     "search": lambda p, q: graph.search(p, q.get("q", "")[:200]),
     "grep": lambda p, q: graph.grep(p, q.get("q", "")[:200]),
     "routes": get_routes,
+    "entities": lambda p, q: entities(p),
     "models": get_models,
     "screens": get_screens,
 }
-DO = {"model": build_model, "screen": screen, "change": check}
+def walk_one(p, body, rest):
+    """Walk it: one function followed by CodeLens's own interpreter, with the example inputs typed and the guesses flipped."""
+    sid = str(body.get("sid") or "")
+    symbol(p, sid)
+    raw_in, raw_flips = body.get("inputs") or {}, body.get("flips") or {}
+    if not isinstance(raw_in, dict) or not isinstance(raw_flips, dict):
+        raise Stop(422, "inputs and flips must be objects.")
+    inputs = {str(k): str(v)[:4000] for k, v in raw_in.items()}
+    flips = {str(k): bool(v) for k, v in raw_flips.items()}
+    return walk_it(p, sid, inputs, flips)
+
+
+DO = {"model": build_model, "screen": screen, "change": check, "walk": walk_one}

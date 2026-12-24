@@ -45,6 +45,8 @@ export class StartView {
       bar,
       this.glance = h("section.glance", h("h2", "At a glance"), h("p", GLANCE), h("p.soft", "Working out the answers…")),
       this.risks = h("section.g-risks"),
+      h("section.g-plan", h("h2", "Learn it properly"), h("p", "A course over several days, in the order a system design course goes: the house rules, the ways in, the data, the layers, the flows, the edges, how it changes, and last a first contribution of your own."),
+        h("p", button("Open the course", () => cx.go({ v: "course" }), { icon: "book", cls: "main" }))),
       h("section.g-plan", h("h2", "A good 45 minutes with it"), h("p", "Fluency comes from guessing before you look, following real code, and coming back on later days."), this.plan = h("div", drawPlan(cx))),
       h("section", h("h2", "A walk through it"), h("p", "The stops are in the order that makes the rest easiest to follow. Each one opens the picture that suits it, with its code on the right."),
         this.walk = h("ol.walk", tour.map((t, i) => h("li", h("button.stop", { type: "button", onclick: () => visit(cx, i) }, h("span.no", i + 1), h("b", t.title), h("span.step", t.step), h("span.why", prose(t.why))))))),
@@ -82,13 +84,15 @@ export class StartView {
         card("next", "Learn it in order", "Begin where the program begins and follow it: each function is met at the moment something needs it, with the line that needs it, and each new file says why its functions sit together. The best first read.", () => cx.go({ v: "order", from: null }), "Follow the program"),
         card("flow", "Layers", "How it is built: the parts stacked so each uses only the parts below it, the base at the bottom and the ways in on top. Begin at the base to learn it, at the top to see what it does.", () => cx.go({ v: "layers" }), "See the layers"),
         card("play", "Follow one action", "Pick something the program does, a page opening, a web address, a command, and see every function it passes through, in order, across files and languages.", () => cx.go({ v: "journey" }), "Follow an action"),
+        has.entities && card("class", "Data & State", "The models, structs and classes that hold state: their fields, where they are made, and every method or caller that changes or reads them.", () => cx.go({ v: "entities" }), "Explore state"),
         card("folder", "Map", "The folders and files as boxes, with arrows from each to what it uses. Click a box to step inside it; inside a file, the boxes are its functions.", () => cx.go({ v: "map", at: null }), "Open the map"),
-        fn && card("function", "One function", "Five ways to read one function. `In short`: what it does, in order, and what it needs and changes. `Steps`: a flowchart you can walk through one step at a time. `Data`: which value feeds which step. `Links`: a graph of who calls it and what it calls. `In Python`: the same steps written in Python.", () => cx.fn(fn.sid, fn.path, fn.span), `Try it on ${fn.title}`),
+        fn && card("function", "One function", "Six ways to read one function. `In short`: what it does, in order, and what it needs and changes. `Steps`: a flowchart you can walk through one step at a time. `Walk it`: follow it line by line with example inputs you type, stand-ins for what comes from outside, and guesses you can flip. `Data`: which value feeds which step. `Links`: a graph of who calls it and what it calls. `In Python`: the same steps written in Python.", () => cx.fn(fn.sid, fn.path, fn.span), `Try it on ${fn.title}`),
         card("search", "Follow a name", "Pick a variable and see every place it is set and read, across files.", () => cx.go({ v: "variable" }), "Follow a variable"),
         has.screens && card("screen", "Screens", "The pages this code draws, shown from the code itself, which is never run. Click a part of the page to see the code that makes it.", () => cx.go({ v: "screens" }), "See the screens"),
         has.models && card("model", "Networks", "Machine-learning models drawn layer by layer, with the shape of the data between layers.", () => cx.go({ v: "models" }), "See the networks"),
         has.routes && card("route", "Addresses", "Every web address the server answers, and the function that answers it.", () => cx.go({ v: "routes" }), "See the addresses"),
         card("check", "Practice", "Guess first, then look: ten questions at a time about who calls what, where things live and how the parts fit, each answer with the line that proves it.", () => cx.go({ v: "practice" }), "Practise"),
+        card("eye", "Check a change", "Paste a patch, pull request `.diff`, or check local git history guess-first: which parts it touches, which need a line-by-line read, who depends on them, and which tests reach them.", () => cx.go({ v: "change" }), "Check a change"),
         card("search", "Find anything", "Press Ctrl K (or Search at the top) to jump to any function, file or piece of text.", () => cx.search(), "Search")));
   }
 

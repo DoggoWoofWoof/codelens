@@ -132,6 +132,9 @@ class React(Browser):
             a = args[0]
             if name in ("includes", "indexOf") and not isinstance(a, (str, int, float)):
                 i = next((i for i, x in enumerate(o) if self.same(x, a)), -1)
+                if name == "includes" and i < 0 and isinstance(a, Sym) and o and all(isinstance(x, (str, int, float, bool)) for x in o):
+                    guess = bool(self.ALLOW.search(a.label) or re.search(r"role|perm|scope|group|tier|allowed", a.label, re.I))
+                    return Sym(f"{a.label} in {self.show(o, 40)}", "bool", guess)
                 return i if name == "indexOf" else i >= 0
             if name in ("map", "flatMap") and isinstance(a, (Fn, Native)):
                 out = [self.sample(x, self.call(a, [x, i, o], {}, node, env)) for i, x in enumerate(list(o))]

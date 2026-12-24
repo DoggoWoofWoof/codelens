@@ -345,6 +345,18 @@ def about_symbol(project, sid) -> dict | None:
     out = {**short(project, s), "doc": plain_doc(s.doc)[:3000], "say": say, "signature": signature(s, s.lang, d) if s.kind in ("function", "method", "component", "hook") else "", "async": s.is_async, "decorators": s.decorators[:6], "lines": s.span[2] - s.span[0] + 1, "hash": s.hash,
            "params": [{"name": p[0], "type": p[1] if len(p) > 1 else ""} for p in s.params], "returns": s.returns, "callers": side(lk.inc, lambda e: e.src), "callees": side(lk.out, lambda e: e.dst), "libraries": sorted(lk.external.get(sid, ()))[:30],
            "concepts": concepts, "routes": [{"id": i, "method": r.method, "path": r.path} for i, r in enumerate(project.web.routes) if r.handler == sid], "owner": short(project, lk.symbols[s.cls]) if s.cls in lk.symbols else None}
+    for cal in out["callees"]:
+        impls = lk.dispatch_targets(cal["sid"])
+        if impls:
+            cal["impls"] = [short(project, lk.symbols[m]) for m in impls[:8]]
+    if s.kind == "method" and s.cls in lk.classes:
+        above_cls = [a for a in [*lk.ancestors(s.cls), *(a for a, fit in lk.fits.items() if s.cls in fit)] if a in lk.classes]
+        overrides = [short(project, lk.symbols[m]) for a in dict.fromkeys(above_cls) if (m := lk.classes[a].members.get(s.name)) in lk.symbols and m != sid]
+        if overrides:
+            out["overrides"] = overrides[:16]
+    implementations = [short(project, lk.symbols[m]) for m in lk.dispatch_targets(sid)]
+    if implementations:
+        out["implementations"] = implementations[:30]
     c = lk.classes.get(sid)
     if c is not None:
         out["members"] = [{**short(project, lk.symbols[m]), "say": say_of(project, d, lk.symbols[m]), "decorators": lk.symbols[m].decorators[:4]} for m in c.members.values() if m in lk.symbols]

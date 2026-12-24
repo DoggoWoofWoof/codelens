@@ -31,7 +31,7 @@ const server = {
   forget: row => server.ask("forget", null, { source: row.source }),
 
   async open(what, say) {
-    const { job } = await server.ask("open", null, { source: what.source });
+    const { job } = await server.ask("open", null, { source: what.source, refresh: !!what.refresh });
     for (let wait = 120; ; wait = Math.min(700, wait * 1.25)) {
       const s = await server.ask(`job/${job}`);
       if (s.error) throw new Error(s.error);
@@ -39,6 +39,10 @@ const server = {
       say(s);
       await new Promise(ok => setTimeout(ok, wait));
     }
+  },
+
+  async reload(id, source, say) {
+    return server.open({ source: source || (await server.again(id))?.source || id, refresh: true }, say);
   },
 
   async again(id) {

@@ -113,6 +113,10 @@ class Thrown(Exception):
 class Budget(Exception):
     """Too many steps: give up instead of hanging."""
 
+    def __init__(self, reason="steps"):
+        super().__init__(reason)
+        self.reason = reason
+
 
 MISSING = object()
 MAX_TEXT, MAX_LIST, MAX_BITS = 60_000, 20_000, 2048       # a repo is untrusted: no value may grow without end
@@ -238,7 +242,7 @@ class Interp:
 
     def is_js(self, path):
         f = self.p.facts.get(path)
-        return f is not None and f.lang in ("javascript", "typescript")
+        return f is not None and f.lang in ("javascript", "typescript", "html")
 
     @staticmethod
     def label(v) -> str:
@@ -359,7 +363,7 @@ class Interp:
     def tick(self):
         self.steps += 1
         if self.steps > self.MAX_STEPS:
-            raise Budget()
+            raise Budget("steps")
 
     def run(self, stmts, env):
         for s in stmts:
@@ -453,6 +457,7 @@ class Interp:
         if s.kind == "each":
             it = self.eval(s.iter, env)
             items = self.items(it, s.over == "keys")
+            self.took_loop(s, bool(items), self.decided, env)
             for x in items:
                 self.bind(s.target, x, env, declare=True)
                 try:
@@ -464,24 +469,41 @@ class Interp:
             self.run(s.orelse, env)
             return
         self.run(s.init, env)
+        const_loop = s.test is None or isinstance(s.test, ir.Const)
+        body_guessed = False
         for n in range(100_000):
             if not (s.kind == "dowhile" and n == 0) and s.test is not None:
                 decided = self.decided
                 v = self.eval(s.test, env)
-                if n >= 1 and (isinstance(v, Sym) or self.decided != decided) or not self.truthy(v, s.test, env):
+                stop = n >= 1 and (isinstance(v, Sym) or self.decided != decided or (const_loop and body_guessed))
+                took = False if stop else self.truthy(v, s.test, env)
+                if n == 0:
+                    self.took_loop(s, took, decided, env)
+                if not took:
                     break                               # an unknown condition: go round once
+            elif n == 0:
+                self.took_loop(s, True, self.decided, env)
+            elif const_loop and body_guessed:
+                break
+            iter_decided = self.decided
             try:
                 self.iteration(s, env)
             except BreakX:
                 break
             except ContinueX:
                 pass
+            if self.decided != iter_decided:
+                body_guessed = True
             for u in s.update:
                 self.exec(u, env)
 
     def iteration(self, s, env):
         """One trip round a loop. A lens can override this to mark where each trip starts and ends."""
         self.run(s.body, env)
+
+    def took_loop(self, s, took, decided, env):
+        """Called once per loop on entry so a lens can mark whether it went round or skipped."""
+        pass
 
     def items(self, v, keys=False):
         if isinstance(v, dict):
@@ -729,7 +751,7 @@ class Interp:
             else:
                 out.append(self.eval(x, env))
             if len(out) > MAX_LIST:
-                raise Budget()
+                raise Budget("list")
         return out
 
     def e_DictLit(self, e, env):
@@ -856,6 +878,8 @@ class Interp:
         h = self.binary_hook(op, a, b, node, env)
         if h is not MISSING:
             return h
+        if op == "??":                                  # x ??= y comes here too
+            return b if a is None else a
         js = self.is_js(env.path)
         if isinstance(a, Sym) or isinstance(b, Sym):
             return self.unknown_binary(op, a, b, js)
@@ -1000,7 +1024,7 @@ class Interp:
 
     def call_fn(self, fn, args, kw, node, env):
         if self.depth >= self.MAX_DEPTH:
-            raise Budget()
+            raise Budget("depth")
         if fn.node is None or isinstance(fn.node, ir.Class):
             return Sym("result")
         e = Env(fn.env, fn.path)
@@ -1022,7 +1046,7 @@ class Interp:
     def bind_params(self, fn, args, kw, e):
         params = list(fn.node.params)
         if fn.this is not None:
-            if params and params[0].name in ("self", "cls"):
+            if params and (params[0].kind == "self" or params[0].name in ("self", "cls")):
                 e.vars[params[0].name] = fn.this
                 params = params[1:]
             else:
@@ -1163,9 +1187,10 @@ class Interp:
                 return {"max": max, "min": min, "sum": sum}[name](xs) if xs and all(isinstance(x, (int, float)) for x in xs) else Sym(f"{name}()")
             if name in ("isinstance", "issubclass"):
                 b = args[1]
-                names = {getattr(x, "name", "") for x in (b if isinstance(b, tuple) else (b,))}
+                names = {self.p.symbol(x.sid).name if isinstance(x, Cls) and x.sid in self.p.linker.symbols else getattr(x, "name", "")
+                         for x in (b if isinstance(b, tuple) else (b,))}
                 if isinstance(a, Sym):
-                    return Sym(f"{a.label} is a {'/'.join(n for n in names if n)}", "bool", False)
+                    return Sym(f"{a.label} is a {'/'.join(sorted(n for n in names if n))}", "bool", False)
                 have = {"int"} if isinstance(a, int) and not isinstance(a, bool) else {type(a).__name__}
                 if isinstance(a, Obj):
                     mine = {a.cls, *self.p.linker.ancestors(a.cls)} if a.cls else set()
@@ -1261,9 +1286,11 @@ class Interp:
                     o.extend(args)
                 return len(o) if js else None
             if len(o) > MAX_LIST:
-                raise Budget()
+                raise Budget("list")
             if name in ("extend",):
                 o.extend(self.items(a))
+                if len(o) > MAX_LIST:
+                    raise Budget("list")
                 return None
             if name == "insert":
                 o.insert(a, args[1])
