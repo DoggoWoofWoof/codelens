@@ -39,8 +39,38 @@ class Extractor:
                 many.add(b) if b in self.values else self.values.__setitem__(b, n.value)
         for b in many:
             self.values.pop(b)
+        self.wrappers = self.find_wrappers()
         self.visit(self.file.body, f"{self.file.path}::", "")
         return {k: v for k, v in self.out.items() if v}
+
+    def find_wrappers(self) -> set:
+        """Functions in this file that send a request to an address made from their first parameter:
+        `const req = (path, init) => fetch(`${BASE}${path}`, init)`. A call `req("/api/sessions", {method: "POST"})` is then a
+        request too. Most clients have one; without this every request sent through it is missed."""
+        out = set()
+        self.inner = set()                                 # the fetch inside a wrapper is the wrapper's, not a request of its own
+        for n in ir.walk(self.file.body):
+            fn, name = None, ""
+            if isinstance(n, ir.Function) and n.name and not n.name.startswith("{"):
+                fn, name = n, n.name
+            elif isinstance(n, ir.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ir.Name) and isinstance(n.value, ir.Lambda):
+                fn, name = n.value.fn, n.targets[0].id
+            if fn is None or not fn.params or FETCHERS.match(name):
+                continue
+            first = fn.params[0].name
+            if not first or first in ("self", "this", "{...}"):
+                continue
+            for x in ir.walk(fn.body):
+                if isinstance(x, ir.Call) and x.args and FETCHERS.match(ir.dotted(x.fn).split(".")[-1] or ""):
+                    inside = list(ir.walk(x.args[0]))
+                    # the parameter must be the path itself: `/api/notes/${id}` has its own path and is a request, not a wrapper
+                    texts = [y.value for y in inside if isinstance(y, ir.Const) and isinstance(y.value, str)]
+                    texts += [t for y in inside if isinstance(y, ir.Template) for t in y.parts if isinstance(t, str)]
+                    fixed = any(re.search(r"/[A-Za-z]", t) for t in texts)
+                    if not fixed and any(isinstance(y, ir.Name) and y.id == first for y in inside):
+                        out.add(name)
+                        self.inner.add(tuple(x.span))
+        return out
 
     def bid(self, n):
         return self.names.at.get((n.span[0], n.span[1]))
@@ -243,6 +273,8 @@ class Extractor:
         return bool(SERVER_NAMES.search(ir.dotted(f.obj))) and (isinstance(last, ir.Lambda) and len(last.fn.params) >= 1 or isinstance(last, (ir.Name, ir.Attr, ir.Call)) and "axios" not in ir.dotted(f.obj))
 
     def client(self, c, f, leaf, obj, kw, owner, js):
+        if tuple(c.span) in getattr(self, "inner", ()):
+            return
         a, method, url = c.args, None, None
         opts = next((x for x in a if isinstance(x, ir.DictLit)), None)
         o = {str(k.value): v for k, v in opts.items if isinstance(k, ir.Const)} if opts is not None else {}
@@ -257,6 +289,10 @@ class Extractor:
             else:
                 url = self.text(first)
             method = method or self.text(o.get("method") or kw.get("method")) or next((x.value for x in a[1:] if isinstance(x, ir.Const) and str(x.value).lower() in VERBS), None) or "GET"
+        elif isinstance(f, ir.Name) and leaf in self.wrappers and a:
+            url = self.text(a[0])
+            m = self.text(o.get("method")) if o else None
+            method = m or next((x.value for x in a[1:] if isinstance(x, ir.Const) and str(x.value).lower() in VERBS), None) or "GET"
         if not url or not re.match(r"(https?://|/|\{)", url) or len(url) < 2:
             return
         self.out["calls"].append((owner, str(method).upper(), url, c.span, obj.split(".")[0] if obj else ""))
@@ -438,6 +474,7 @@ def connect(project):
             for i, (rs, r) in enumerate(table):
                 s = match(segs, rs, known, base)
                 if s and r.method in (method, "ANY"):
+                    s += kin(p, r.file) if s >= 20 else 0          # only lifts a match that is already plausible
                     if s > score:
                         best, score = i, s
             external = re.match(r"https?://(?!localhost|127\.|0\.0\.0\.0|\{)", url)
@@ -594,6 +631,19 @@ def client_segments(url):
         u = u.split("}", 1)[1]
         known = False
     return ["*" if "{" in s else s for s in u.strip("/").split("/") if s], known
+
+
+NAMELESS = {"src", "app", "apps", "lib", "libs", "api", "server", "client", "frontend", "backend", "web", "components", "pages",
+            "routers", "routes", "services", "packages", "core", "common", "shared", "utils", "tests", "test", "main"}
+
+
+def kin(caller: str, server_file: str) -> int:
+    """A caller in frontend/src/lib/ultra/ most likely asks the server in ultra/: a client often adds a prefix the code
+    cannot see (`${ULTRA_URL}/api/sessions`), which leaves the bare path matching another server exactly. A distinctive
+    folder name shared by both files outweighs that."""
+    a = {x.lower() for x in caller.split("/")[:-1]} - NAMELESS
+    b = {x.lower() for x in server_file.split("/")[:-1]} - NAMELESS
+    return 90 if a & b else 0
 
 
 def match(client, server, known, base):

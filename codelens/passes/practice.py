@@ -322,8 +322,18 @@ class Practice:
 
     # -------------------------------------------------------------------- a round
 
-    def round(self, seed=0, again=(), n=ROUND) -> dict:
+    def where_of(self, kind, subject) -> str:
+        """The file a question is about, to keep a round inside one part of the repository."""
+        if kind == "route":
+            return self.p.web.routes[int(subject)].file
+        if kind == "door":
+            return subject
+        s = self.lk.symbols.get(subject)
+        return s.path if s else ""
+
+    def round(self, seed=0, again=(), n=ROUND, scope=()) -> dict:
         rnd = random.Random(seed)
+        inside = (lambda k, s: any(self.where_of(k, s) == x or self.where_of(k, s).startswith(x + "/") for x in scope)) if scope else None
         out, used = [], set()
         for qid in again:                                   # the ones missed last time come first
             kind, _, subject = qid.partition(":")
@@ -344,6 +354,8 @@ class Practice:
                 pools[k] = self.subjects(k)
             except Exception:                               # one kind of question going wrong must not stop the others
                 pools[k] = []
+            if inside:
+                pools[k] = [s for s in pools[k] if k not in ("layer", "outside") and inside(k, s)]
             rnd.shuffle(pools[k])
         have = {k: len(v) for k, v in pools.items()}
         kinds = [k for k in KINDS if pools[k]]
@@ -368,6 +380,6 @@ class Practice:
         return {"seed": seed, "questions": out, "kinds": {k: v for k, v in have.items() if v}}
 
 
-def practice(p, seed=0, again=()) -> dict:
+def practice(p, seed=0, again=(), scope=(), n=ROUND) -> dict:
     pr = p.once("practice", lambda: Practice(p))
-    return pr.round(seed, again)
+    return pr.round(seed, again, n, tuple(scope))

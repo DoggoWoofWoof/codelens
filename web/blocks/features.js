@@ -3,6 +3,8 @@
 // sends, the address, the tests. Where a step could not be followed, the card says so instead of guessing.
 import { h, fill, icon, plural } from "../lib.js";
 
+const words = f => [f.name, f.main, ...f.endpoints.map(e => `${e.url} ${e.path} ${e.fn} ${e.route || ""} ${e.hpath || ""}`), ...f.screens.map(x => x.path), ...f.via.map(v => v.path)].join(" ").toLowerCase();
+
 export class FeaturesView {
   constructor(cx) {
     this.cx = cx;
@@ -40,15 +42,27 @@ export class FeaturesView {
     fill(this.main,
       h("h1", "Features"),
       h("p.lead", `${plural(requests, "request")} in ${plural(count, "feature")}, each traced the way a change travels: screen, code, request, tests.`),
-      h("nav.ft-index", features.map(f => h("button.link", { type: "button", onclick: () => document.getElementById(`ft-${f.id}`)?.scrollIntoView({ behavior: "smooth" }) }, f.name))),
+      this.filterBox(),
+      h("nav.ft-index", features.map(f => h("button.link", { type: "button", "data-words": words(f), onclick: () => document.getElementById(`ft-${f.id}`)?.scrollIntoView({ behavior: "smooth" }) }, f.name))),
       own.map(f => this.card(f)),
       outside.length > 0 && [h("h2", "Outside services it calls"), outside.map(f => this.card(f))]);
+  }
+
+  filterBox() {
+    // type a word: only the features whose name, addresses, files or screens hold it stay
+    const input = h("input.f-q", { type: "search", placeholder: "Find a feature: a word, an address, a file", "aria-label": "Find a feature" });
+    input.addEventListener("input", () => {
+      const w = input.value.trim().toLowerCase();
+      for (const sec of this.main.querySelectorAll(".ft")) sec.hidden = !!w && !sec.dataset.words.includes(w);
+      for (const b of this.main.querySelectorAll(".ft-index button")) b.hidden = !!w && !b.dataset.words.includes(w);
+    });
+    return h("div.f-box", input);
   }
 
   card(f) {
     const cx = this.cx;
     const reads = f.nendpoints - f.writes;
-    return h("section.ft", { id: `ft-${f.id}` },
+    return h("section.ft", { id: `ft-${f.id}`, "data-words": words(f) },
       h("h2", f.name, h("span.soft.small", ` ${plural(f.nendpoints, "address", "addresses")}${f.writes ? `, ${f.writes} change data` : ""}${reads > 0 && f.writes ? `, ${reads} only read` : ""}`)),
       h("ol.ft-road",
         h("li", h("b", "Shown on"), " ",
@@ -61,7 +75,8 @@ export class FeaturesView {
           h("div.soft.small", this.at(v.path, v.line), v.source && [" · a tool writes this file: edit ", this.spot(v.source)], " · the name is set at ", this.spot(v.set)))))),
         h("li", h("b", "Sends"), h("ul.ft-eps", f.endpoints.map(e => h("li", h("code.ft-m." + e.method.toLowerCase(), e.method), " ", h("code", e.url), " ",
           e.sid ? h("button.link.small", { type: "button", onclick: () => cx.fn(e.sid, e.path, e.line ? [e.line, 0, e.line, 999] : null) }, e.fn || "(top of file)") : null,
-          h("span.soft.small", " ", e.path.split("/").pop(), e.line ? `:${e.line}` : "")))),
+          h("span.soft.small", " ", e.path.split("/").pop(), e.line ? `:${e.line}` : ""),
+          e.hpath && h("div.small", "answered by ", e.hsid ? h("button.link", { type: "button", onclick: () => this.cx.fn(e.hsid, e.hpath, e.hline ? [e.hline, 0, e.hline, 999] : null) }, e.handler || e.route) : this.at(e.hpath, e.hline), h("span.soft", ` ${e.hpath}:${e.hline}`))))),
           f.nendpoints > f.endpoints.length && h("p.soft.small", `and ${f.nendpoints - f.endpoints.length} more`)),
         h("li", h("b", "Tests"), " ", f.tests.length ? f.tests.map((t, i) => [i ? ", " : "", this.at(t, 0, t.split("/").pop())]) : h("span.warn", "none reach it: write one before changing it"))),
       h("p.ft-start", icon("next", 11), " To change it, start at ", this.at(f.main, 0), ", read who uses the function you change, and run ", f.tests[0] ? h("code", f.tests[0].split("/").pop()) : "the program", " before and after."));

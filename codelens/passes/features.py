@@ -22,7 +22,7 @@ UI = re.compile(r"(^|/)(app|pages|screens?|sheets?|overlays?|components?|views?|
 # `service.insightSave = insightSaver(client)` puts what insightSaver makes under insightSave.
 PUT = re.compile(r"\b(\w+)\.(\w+)\s*=\s*(?:async\s*)?(?:(?:\([^()]*\)|\w+)\s*=>\s*(?:await\s+)?(?:\w+\.)*(\w+)\s*\(|(\w+)\s*\(|(\w+)\s*[;,\n])")
 UP_DEPTH = 10
-MAX_FEATURES = 30
+MAX_FEATURES = 80                       # enough that a search finds the one you want; the filter box narrows them
 
 
 def shape(url: str) -> str:
@@ -138,6 +138,19 @@ class Features:
                 return ui[:3]
             edge = nxt
         return []
+
+    def answered_by(self, c) -> dict:
+        """The server code that answers a request, when this repository holds it: {"route": "/api/x", "handler", "hpath", "hline"}."""
+        i = c.get("route")
+        if i is None or i >= len(self.p.web.routes):
+            return {}
+        rt = self.p.web.routes[i]
+        # a match that shares no fixed word with the address is a guess (a proxy rule, a catch-all): say nothing rather than mislead
+        word = lambda u: {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", re.sub(r"\{[^}]*\}|:\w+", "", u))} - {"api", "http", "https"}
+        if not (word(c.get("url", "")) & word(rt.path)):
+            return {}
+        h = self.lk.symbols.get(rt.handler)
+        return {"route": rt.path, "handler": h.name if h else "", "hsid": rt.handler, "hpath": rt.file, "hline": rt.span[0] if rt.span else 0}
 
     def text(self, path) -> str:
         """A file's text, read from disk once per run (the bridge search reads every file for every name)."""
@@ -259,13 +272,19 @@ class Features:
                 s = self.owner(c.get("sid", "")) or self.syms.get(c.get("sid", ""))
                 line = (c.get("span") or [0])[0]
                 eps.append({"method": (c.get("method") or "GET").upper(), "url": shape(c.get("url", "")), "fn": s.name if s else "", "sid": s.id if s else c.get("sid", ""),
-                            "path": c.get("path", ""), "line": line})
+                            "path": c.get("path", ""), "line": line, **self.answered_by(c)})
                 files[c.get("path", "")] += 1
                 if s and s.id not in fns:
                     fns[s.id] = s
             for s in fns.values():
                 for ui in self.screens(s.id):
                     screens[(ui.id, ui.name, ui.path)] += 1
+            # one screen once: a page file and the component it draws are the same place to a person
+            seen_paths = set()
+            for key in sorted(screens, key=lambda k: -screens[k]):
+                if key[2] in seen_paths:
+                    del screens[key]
+                seen_paths.add(key[2])
             via = []
             if not screens:
                 for s in fns.values():

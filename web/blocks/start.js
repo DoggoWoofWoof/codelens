@@ -1,5 +1,5 @@
 // "Start here": what this repository is, a walk through it in a good order, and a reading list that remembers what you understood.
-import { h, fill, icon, tile, button, prose, plural, known, bus, base, dir, ROLES } from "../lib.js";
+import { h, fill, icon, tile, button, prose, plural, known, bus, base, dir, ROLES, pref } from "../lib.js";
 import { drawGlance, drawRisks, drawPlan } from "./glance.js";
 
 const LANG = { python: "Python", javascript: "JavaScript", typescript: "TypeScript", java: "Java", c: "C" };
@@ -27,6 +27,23 @@ export class StartView {
     this.draw();
   }
 
+  /** One question with three answers: a first visit needs a direction, not every picture at once. */
+  choose() {
+    const cx = this.cx, o = cx.info.overview;
+    const input = h("input.f-q", { type: "search", placeholder: "a word, a folder or an address", "aria-label": "What to understand" });
+    const go = () => cx.go({ v: "focus", q: input.value.trim() });
+    input.addEventListener("keydown", e => e.key === "Enter" && go());
+    const started = Object.keys(localStorage).some(k => k.startsWith("cl:course:"));
+    return h("section.s-choose", h("h2", "What do you want to do?"),
+      h("div.s-ways",
+        h("div.s-way", h("h3", icon("search", 14), " Understand one thing"), h("p", "Heard a name and want to know what it is? A short path through just that part, ending with a check."),
+          h("div.f-box", input, button("Explain", go, { icon: "next", cls: "main" }))),
+        h("div.s-way", h("h3", icon("book", 14), " Learn the whole repository"), h("p", "A course over a few days, in the order a system design course goes, ending with your first contribution."),
+          button(started ? "Continue the course" : "Start the course", () => cx.go({ v: "course" }), { icon: "next", cls: "main" })),
+        o.has && o.has.requests && h("div.s-way", h("h3", icon("next", 14), " Change a feature"), h("p", "Find the feature: the screen, the code it sets going, the request, the tests, and where to start."),
+          button("Pick a feature", () => cx.go({ v: "features" }), { icon: "next", cls: "main" }))));
+  }
+
   show(now) {
     if (this.plan) fill(this.plan, drawPlan(this.cx));          // Practice may have changed what is due since it was drawn
     const g = now.g != null ? +now.g : -1;
@@ -43,10 +60,10 @@ export class StartView {
       h("h1", o.name), h("p.lead", prose(o.summary)), o.about && o.about !== o.summary && h("p.about", prose(o.about)),
       h("div.facts", h("span", h("b", c.parsed.toLocaleString()), ` of ${plural(c.files, "file")} read as code`), h("span", h("b", c.lines.toLocaleString()), " lines"), h("span", h("b", c.functions.toLocaleString()), " functions"), c.classes > 0 && h("span", h("b", c.classes.toLocaleString()), " classes"), h("span", h("b", c.links.toLocaleString()), " links between them", c.guesses > 0 && `, ${c.guesses.toLocaleString()} of them guesses`)),
       bar,
+      this.choose(),
+      h("details.s-more", { open: pref.get("start:more", false), ontoggle: e => pref.set("start:more", e.target.open) }, h("summary", "Everything else about it: answers at a glance, a walk, where it starts, what it is built with"),
       this.glance = h("section.glance", h("h2", "At a glance"), h("p", GLANCE), h("p.soft", "Working out the answers…")),
       this.risks = h("section.g-risks"),
-      h("section.g-plan", h("h2", "Learn it properly"), h("p", "A course over several days, in the order a system design course goes: the house rules, the ways in, the data, the layers, the flows, the edges, how it changes, and last a first contribution of your own."),
-        h("p", button("Open the course", () => cx.go({ v: "course" }), { icon: "book", cls: "main" }))),
       h("section.g-plan", h("h2", "A good 45 minutes with it"), h("p", "Fluency comes from guessing before you look, following real code, and coming back on later days."), this.plan = h("div", drawPlan(cx))),
       h("section", h("h2", "A walk through it"), h("p", "The stops are in the order that makes the rest easiest to follow. Each one opens the picture that suits it, with its code on the right."),
         this.walk = h("ol.walk", tour.map((t, i) => h("li", h("button.stop", { type: "button", onclick: () => visit(cx, i) }, h("span.no", i + 1), h("b", t.title), h("span.step", t.step), h("span.why", prose(t.why))))))),
@@ -55,7 +72,7 @@ export class StartView {
         h("ul.rows", o.entries.slice(0, 8).map(e => h("li", h("button.row", { type: "button", onclick: () => cx.show(e.path, null) }, icon("play", 12), h("b", { title: e.path }, e.path), h("span.where", e.why)))))),
       this.list = h("section"),
       o.packages.length > 0 && h("section", h("h2", "What it is built with"), h("p", "Packages it brings in from outside, most used first."), h("ul.packs", o.packages.slice(0, 18).map(p => h("li", h("b", p.name), h("span", [p.about && p.about[0].toUpperCase() + p.about.slice(1) + ". ", `In ${plural(p.files, "file")}.`]))))),
-      skipped.length > 0 && h("section", h("h2", "Left out"), h("p", `${plural(skipped.length, "file")} not analysed: `, [...new Set(skipped.map(s => s[1]))].join(", "), ". The file list still opens them.")));
+      skipped.length > 0 && h("section", h("h2", "Left out"), h("p", `${plural(skipped.length, "file")} not analysed: `, [...new Set(skipped.map(s => s[1]))].join(", "), ". The file list still opens them."))));
     this.reading();
     this.risks.hidden = true;
     this.answers();

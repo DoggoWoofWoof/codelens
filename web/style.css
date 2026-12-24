@@ -626,3 +626,32 @@ ol.p-list { list-style: none; margin: 12px 0 0; padding: 0; } .p-list li { displ
 .features .ft-m.post, .features .ft-m.put, .features .ft-m.patch, .features .ft-m.delete { color: var(--warn, #c77700); }
 .features .ft-start { margin-top: 10px; font-size: 13px; }
 .features .warn { color: var(--warn, #c77700); }
+
+/* Start: one question, three answers; the rest folded */
+.s-choose { margin: 18px 0 22px; }
+.s-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.s-way { border: 1px solid var(--line, #8884); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.s-way h3 { margin: 0; font-size: 15px; }
+.s-way p { margin: 0 0 4px; font-size: 13px; color: var(--soft); flex: 1; }
+details.s-more > summary { cursor: pointer; color: var(--soft); margin: 10px 0; }
+/* tabs: four in view, the rest behind More */
+.views:not(.open) button.more:not([aria-current]) { display: none; }
+.views .more-toggle { color: var(--soft); font-style: italic; }
+/* Focus */
+.f-box { display: flex; gap: 6px; align-items: center; margin: 6px 0 10px; }
+.f-box .f-q { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--line, #8886); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+.f-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.f-chips .chip { border: 1px solid var(--line, #8886); border-radius: 999px; padding: 2px 10px; color: inherit; }
+.f-step { border-top: 1px solid var(--line, #8883); padding-top: 12px; margin-top: 16px; }
+.f-step.done h2 { color: var(--soft); }
+.f-no { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--mark, #fd4); color: #000; font-size: 12px; }
+.f-step.done .f-no { background: var(--ok, #3a6); color: #fff; }
+.f-said { display: grid; gap: 8px; padding-left: 18px; list-style: disc; }
+.f-said q { quotes: none; }
+.f-routes, .f-key { padding-left: 18px; list-style: disc; display: grid; gap: 3px; }
+.f-key { list-style: decimal; }
+.f-talk { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
+.f-talk dt { color: var(--soft); }
+.f-talk dd { margin: 0; }
+.f-ask { font-weight: 600; margin: 10px 0 4px; }
+.f-tick { font-size: 13px; color: var(--soft); }

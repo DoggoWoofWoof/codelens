@@ -20,9 +20,11 @@ import { ChangeView } from "./blocks/change.js";
 import { EntitiesView } from "./blocks/entities.js";
 import { CourseView } from "./blocks/course.js";
 import { FeaturesView } from "./blocks/features.js";
+import { FocusView } from "./blocks/focus.js";
 
 const VIEWS = {
   start: ["Start here", StartView],
+  focus: ["Focus", FocusView],
   course: ["Course", CourseView],
   features: ["Features", FeaturesView, i => i.overview.has.requests],
   order: ["In order", OrderView],
@@ -74,7 +76,11 @@ class Desk {
     this.seek = new Search(this);
     this.guide = h("div");
     this.stage = h("main.stage", this.guide);
-    this.nav = h("nav.views", { "aria-label": "Views" }, Object.entries(VIEWS).filter(([, v]) => !v[2] || v[2](info)).map(([k, v]) => { const b = h("button", { type: "button", onclick: () => this.go({ v: k }) }, h("span", v[0])); b.key = k; return b; }));
+    // four ways in stay in view; the other pictures wait behind More until someone wants them (a first visit is not a menu)
+    const MAIN = new Set(["start", "focus", "course", "features"]);
+    this.nav = h("nav.views", { "aria-label": "Views" }, Object.entries(VIEWS).filter(([, v]) => !v[2] || v[2](info)).map(([k, v]) => { const b = h("button" + (MAIN.has(k) ? "" : ".more"), { type: "button", onclick: () => this.go({ v: k }) }, h("span", v[0])); b.key = k; return b; }));
+    const more = h("button.more-toggle", { type: "button", "aria-expanded": "false", title: "The other views", onclick: () => { const open = this.nav.classList.toggle("open"); more.setAttribute("aria-expanded", String(open)); more.firstChild.textContent = open ? "Less" : "More"; } }, h("span", "More"));
+    this.nav.append(more);
     this.desk = h("div.desk" + (pref.get("tree", true) ? "" : ".no-tree"), this.tree.el, this.grip("--tree", 150, 480, 1), this.stage, this.grip("--right", 300, 1400, -1), this.reader.el);
     for (const k of ["--tree", "--right"]) { const v = pref.get("size" + k); if (v) this.desk.style.setProperty(k, v + "px"); }
     this.reloadBtn = button("", () => this.reload(), { icon: "again", title: "Reload repository from disk or GitHub", cls: "quiet" });

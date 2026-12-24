@@ -20,6 +20,7 @@ from .passes.glance import glance
 from .passes.course import course
 from .passes.features import features
 from .passes.tutor import tutor
+from .passes.focus import focus, focus_brief
 from .passes.walkit import walk as walk_it
 from .passes import graph
 from .passes.control import Chart
@@ -261,6 +262,8 @@ READ = {
     "course": lambda p, q: course(p),
     "features": lambda p, q: features(p),
     "tutor": lambda p, q: tutor(p),
+    "focus": lambda p, q: focus(p, str(q.get("q") or "")),
+    "focus_brief": lambda p, q: {"markdown": focus_brief(p, str(q.get("q") or ""))},
     "file": lambda p, q: file_view(p, q.get("path", "")),
     "symbol": get_symbol,
     "calls": lambda p, q: graph.neighbours(p, symbol(p, q.get("sid", "")).id, number(q, "up", 2, 0, 4), number(q, "down", 2, 0, 4)),
@@ -272,7 +275,8 @@ READ = {
     "guide": lambda p, q: made_guide(p),
     "layers": lambda p, q: layers(p),
     "journey": lambda p, q: journey(p, q.get("from") or None),
-    "practice": lambda p, q: practice(p, number(q, "seed"), [x for x in str(q.get("again") or "").split(",") if x][:10]),
+    "practice": lambda p, q: practice(p, number(q, "seed"), [x for x in str(q.get("again") or "").split(",") if x][:10],
+                                      [x.strip("/") for x in str(q.get("scope") or "").split(",") if x.strip("/")][:12], 6 if q.get("scope") else 10),
     "python": get_python,
     "trace": get_trace,
     "map": get_map,
