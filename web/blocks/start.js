@@ -30,7 +30,7 @@ export class StartView {
   /** One question with three answers: a first visit needs a direction, not every picture at once. */
   choose() {
     const cx = this.cx, o = cx.info.overview;
-    const input = h("input.f-q", { type: "search", placeholder: "a word, a folder or an address", "aria-label": "What to understand" });
+    const input = h("input.f-q", { type: "search", placeholder: "a word, or a question: why is the report slow?", "aria-label": "What to understand" });
     const go = () => cx.go({ v: "focus", q: input.value.trim() });
     input.addEventListener("keydown", e => e.key === "Enter" && go());
     const started = Object.keys(localStorage).some(k => k.startsWith("cl:course:"));

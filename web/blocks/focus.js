@@ -4,6 +4,9 @@
 // check records what you got right, so coming back shows where you stopped and what you can already say.
 import { h, fill, icon, button, prose, plural, pref } from "../lib.js";
 
+// the same symptom words passes/ask.py knows; the server decides, this only saves a call for a plain word
+const QUESTION = /\b(slow|snapp|fast|quick|latenc|lag|speed|perf|cost|cheap|expensive|spend|token|budget|hang|stuck|indefinite|forever|never|freez|spin|infinite|long|load|blank|empty|broken|break|error|fail|crash|missing|show|appear|work|wrong|stale|duplicate|add|intermediate|progress)/i;
+
 export class FocusView {
   constructor(cx) {
     this.cx = cx;
@@ -14,13 +17,13 @@ export class FocusView {
 
   show(now) {
     const q = (now.q || "").trim();
-    if (q === this.q && this.o) return;
+    if (q === this.q && (this.o || this.a)) return;
     this.q = q;
     q ? this.load(q) : this.empty();
   }
 
   box(value = "") {
-    const input = h("input.f-q", { type: "search", value, placeholder: "a word, a folder or an address: ultra, auth, notes…", "aria-label": "What to understand" });
+    const input = h("input.f-q", { type: "search", value, placeholder: "a word (ultra, auth) or a question (why is the report slow?)", "aria-label": "What to understand" });
     const go = () => input.value.trim() && this.cx.go({ v: "focus", q: input.value.trim() });
     input.addEventListener("keydown", e => e.key === "Enter" && go());
     return h("div.f-box", input, button("Explain", go, { icon: "next", cls: "main" }));
@@ -36,6 +39,13 @@ export class FocusView {
 
   async load(q) {
     fill(this.main, h("h1", q), this.box(q), h("p.soft", "Gathering everything about it…"));
+    if (QUESTION.test(q) && q.trim().includes(" ")) {
+      try {
+        const a = await this.cx.p.get("ask", { q });
+        if (a.question) { this.a = a; this.o = { q, steps: [] }; return this.drawAsk(); }
+      } catch (e) { /* fall through to the plain explanation */ }
+    }
+    this.a = null;
     try {
       this.o = await this.cx.p.get("focus", { q });
     } catch (e) {
@@ -97,7 +107,61 @@ export class FocusView {
     this.meter();
   }
 
+  // a question: the code that decides it, in the order an engineer works the problem (passes/ask.py)
+  drawAsk() {
+    const a = this.a, cx = this.cx, key = `ask:${a.q.toLowerCase()}`;
+    const st = () => pref.get(key, {});
+    const code = x => h("li", this.at(x.path, x.line), " ", h("code.small", x.text));
+    const sections = [];
+    const step = (title, body, ask) => {
+      const i = sections.length, done = !!st()[i];
+      sections.push(h("section.f-step" + (done ? ".done" : ""), h("h2", h("span.f-no", i + 1), " ", title), body,
+        ask && h("p.f-ask", icon("help", 12), " ", ask),
+        h("label.f-tick", h("input", { type: "checkbox", checked: done, onchange: e => { const n = st(); n[i] = e.target.checked; pref.set(key, n); e.target.closest(".f-step").classList.toggle("done", e.target.checked); this.askMeter(); } }), " I can point to this in the code and say what it does")));
+    };
+    if (a.enter.length) step("Where one run starts", [h("p", "Follow one real run from here before changing anything."),
+      h("ul.f-routes", a.enter.map(e => h("li", h("span.soft.small", e.kind + " "), e.sid ? h("button.link", { type: "button", onclick: () => cx.fn(e.sid, e.path, e.line ? [e.line, 0, e.line, 999] : null) }, e.text) : this.at(e.path, e.line), e.sid ? h("span.soft.small", ` ${e.path}:${e.line}`) : e.kind === "screen" ? h("span.soft.small", ` ${e.text}`) : null)))],
+      "Which function runs first, and which one sends the work away?");
+    for (const lib of a.libs.filter(l => l.knobs.length)) {
+      const by = {};
+      for (const k of lib.knobs) (by[k.on] = by[k.on] || []).push(k);
+      step(`What you need to know of ${lib.pkg}`, [h("p", "Not the whole library: the options this code actually sets. Look each one up in its docs; those are the knobs you can turn."),
+        h("dl.f-talk", Object.entries(by).map(([on, ks]) => [h("dt", h("code", on)), h("dd", ks.map((k, j) => [j ? ", " : "", h("button.link", { type: "button", onclick: () => cx.show(k.path, [k.line, 0, k.line, 999]) }, k.name)]))]))],
+        `For each option above: what happens if it doubles, or is removed?`);
+    }
+    for (const lv of a.levers) step(lv.title, [h("p", lv.why), h("ul.f-routes", lv.hits.map(code)),
+      lv.n > lv.hits.length && h("p.small.soft", `${lv.n} such lines in ${plural(lv.files, "file")}; these are the ones in the most used code.`)], lv.ask);
+    if (a.suspects.length) step("Suspects", [h("p", "Lines that look like the symptom itself. Check each one."),
+      h("ul.f-routes", a.suspects.map(x => h("li", this.at(x.path, x.line), " ", h("span.soft.small", x.why), h("div", h("code.small", x.text)))))],
+      "Which of these could cause what you were asked about, and how would you prove it?");
+    this.o = { q: a.q, steps: sections.map(() => ({})), parts: a.parts, files: a.files };
+    this.check = a.parts.length || a.files.length ? h("section.f-step.f-check", { id: "fs-check" }, h("h2", h("span.f-no", sections.length + 1), " Check yourself"),
+      h("p", "Questions made only from this part, to show you know your way around it."), button("Start the check", () => this.quiz(), { icon: "next", cls: "main" })) : null;
+    fill(this.main,
+      h("h1", a.q), this.box(a.q),
+      h("p.lead", (a.topic ? [`About `, h("code", a.topic), ` (${plural(a.nfiles, "file")})`] : `Across the whole repository`), a.symptoms.length ? `, read for: ${a.symptoms.join(", ")}.` : "."),
+      h("div.f-said", h("p", h("b", "How to work it")), h("ol", a.order.map(x => h("li", x)))),
+      this.abar = h("div"),
+      h("p.small.soft", button("Copy tutor brief for this", e => this.copyAsk(e.currentTarget), { icon: "script" }), " paste into Claude with skills/repo-tutor to be taught it by questions."),
+      sections, this.check);
+    this.askMeter();
+  }
+
+  askMeter() {
+    const n = this.main.querySelectorAll(".f-step:not(.f-check)").length, done = this.main.querySelectorAll(".f-step.done").length;
+    fill(this.abar, h("div.small.soft.num", done >= n ? "Finished: you know where to look and what to change." : `${done} of ${n} steps`), h("div.meter", h("i", { style: { width: 100 * done / Math.max(1, n) + "%" } })));
+  }
+
+  async copyAsk(btn) {
+    try {
+      const { markdown } = await this.cx.p.get("ask_brief", { q: this.a.q });
+      await navigator.clipboard.writeText(markdown);
+      btn.lastChild.textContent = "Copied";
+    } catch (e) { btn.lastChild.textContent = "Could not copy"; }
+  }
+
   meter() {
+    if (this.a) return this.askMeter();
     const s = this.state(), n = this.o.steps.length, done = Object.values(s.done).filter(Boolean).length + (s.score && s.score.right >= Math.ceil(s.score.of * 0.66) ? 1 : 0);
     fill(this.bar, h("div.small.soft.num", done >= n ? "Finished: you can explain this part." : `${done} of ${n} steps`), h("div.meter", h("i", { style: { width: 100 * Math.min(done, n) / n + "%" } })));
   }

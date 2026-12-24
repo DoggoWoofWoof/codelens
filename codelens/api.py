@@ -21,6 +21,7 @@ from .passes.course import course
 from .passes.features import features
 from .passes.tutor import tutor
 from .passes.focus import focus, focus_brief
+from .passes.ask import ask, ask_brief
 from .passes.walkit import walk as walk_it
 from .passes import graph
 from .passes.control import Chart
@@ -264,6 +265,8 @@ READ = {
     "tutor": lambda p, q: tutor(p),
     "focus": lambda p, q: focus(p, str(q.get("q") or "")),
     "focus_brief": lambda p, q: {"markdown": focus_brief(p, str(q.get("q") or ""))},
+    "ask": lambda p, q: ask(p, str(q.get("q") or "")),
+    "ask_brief": lambda p, q: {"markdown": ask_brief(p, str(q.get("q") or ""))},
     "file": lambda p, q: file_view(p, q.get("path", "")),
     "symbol": get_symbol,
     "calls": lambda p, q: graph.neighbours(p, symbol(p, q.get("sid", "")).id, number(q, "up", 2, 0, 4), number(q, "down", 2, 0, 4)),
