@@ -30,7 +30,13 @@ export class ChangeView {
     this.draw();
   }
 
-  show() {}
+  show(now) {                                     // opened from a question page on one past commit: guess first, then check it
+    if (!now || !now.c || now.c === this.from) return;
+    this.from = now.c;
+    fill(this.git, h("span.small", "A past commit, ", h("code", now.c.slice(0, 8)), ": write your guess above, then "),
+      button("Check it", () => this.check({ git: now.c }), { cls: "main", icon: "check" }));
+    this.guess.focus();
+  }
 
   draw() {
     const cx = this.cx, o = cx.info.overview, gh = (o.origin || "").match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/);
@@ -49,7 +55,7 @@ export class ChangeView {
       gh && h("section", h("h2", "Past changes, read guess-first"), h("p", "Read what a change says about itself, guess what it touched, then look. Merged pull requests come first; the newest is at the top."), this.past));
     cx.p.get("glance").then(g => {               // where there is history (git, or a local folder's .git read in the browser), offer its changes too
       const hi = g.history;
-      if (!hi) return;
+      if (!hi || this.from) return;             // opened on one commit: keep the guess-first prompt for it
       fill(this.git, h("span.soft.small", "From git here: "), button("The uncommitted work", () => this.check({ git: "work" }), { cls: "quiet" }), button("The last commit", () => this.check({ git: "last" }), { cls: "quiet" }),
         h("details.g-group", h("summary", icon("clock", 13), h("b", "An earlier commit"), h("span", plural(hi.recent.length, "change"))),
           h("ul.g-log", hi.recent.map(c => h("li", h("button.link", { type: "button", onclick: () => { this.about = [c.subject]; this.check({ git: c.sha }); } }, h("span.num", c.date), " ", c.subject))))));

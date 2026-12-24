@@ -1,5 +1,5 @@
 {
- "version": "8503c4df8d69",
+ "version": "db69eb7657f1",
  "files": [
   "codelens/__init__.py",
   "codelens/api.py",
@@ -46,6 +46,7 @@
   "codelens/passes/gitread.py",
   "codelens/passes/glance.py",
   "codelens/passes/graph.py",
+  "codelens/passes/history.py",
   "codelens/passes/ideas.py",
   "codelens/passes/journey.py",
   "codelens/passes/layers.py",

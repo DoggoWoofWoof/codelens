@@ -5,7 +5,7 @@
 import { h, fill, icon, button, prose, plural, pref } from "../lib.js";
 
 // the same symptom words passes/ask.py knows; the server decides, this only saves a call for a plain word
-const QUESTION = /\b(slow|snapp|fast|quick|latenc|lag|speed|perf|cost|cheap|expensive|spend|token|budget|hang|stuck|indefinite|forever|never|freez|spin|infinite|long|load|blank|empty|broken|break|error|fail|crash|missing|show|appear|work|wrong|stale|duplicate|add|intermediate|progress)/i;
+const QUESTION = /\b(slow|snapp|fast|quick|latenc|lag|speed|perf|cost|cheap|expensive|spend|token|budget|hang|stuck|indefinite|forever|never|freez|spin|infinite|long|load|blank|empty|broken|break|error|fail|crash|missing|show|appear|work|wrong|stale|duplicate|reset|jump|flicker|lose|lost|disappear|revert|vanish|add|intermediate|progress)/i;
 
 export class FocusView {
   constructor(cx) {
@@ -40,10 +40,16 @@ export class FocusView {
   async load(q) {
     fill(this.main, h("h1", q), this.box(q), h("p.soft", "Gathering everything about it…"));
     if (QUESTION.test(q) && q.trim().includes(" ")) {
-      try {
-        const a = await this.cx.p.get("ask", { q });
-        if (a.question) { this.a = a; this.o = { q, steps: [] }; return this.drawAsk(); }
-      } catch (e) { /* fall through to the plain explanation */ }
+      let a = null;
+      for (let i = 0; i < 20 && this.main.isConnected; i++) {   // still reading the repository (409): wait for it, never fall back early
+        try { a = await this.cx.p.get("ask", { q }); break; } catch (e) {
+          if (e.status !== 409) break;
+          await new Promise(r => setTimeout(r, 1500));
+        }
+      }
+      if (a && a.question) {
+        try { this.a = a; this.o = { q, steps: [] }; return this.drawAsk(); } catch (e) { console.error(e); /* a drawing fault: logged, then the plain explanation */ }
+      }
     }
     this.a = null;
     try {
@@ -111,7 +117,8 @@ export class FocusView {
   drawAsk() {
     const a = this.a, cx = this.cx, key = `ask:${a.q.toLowerCase()}`;
     const st = () => pref.get(key, {});
-    const code = (x, lens) => h("li", this.at(x.path, x.line), " ", h("code.small", x.text), this.judge(lens, x.text));
+    const gone = x => x.removed ? h("span.f-gone.small", { title: "From the history of every repository you have read with codelens learn" }, ` past fixes took out lines like this ${x.removed}×`) : null;
+    const code = (x, lens) => h("li", this.at(x.path, x.line), " ", h("code.small", x.text), gone(x), this.judge(lens, x.text));
     const sections = [];
     const step = (title, body, ask) => {
       const i = sections.length, done = !!st()[i];
@@ -133,8 +140,26 @@ export class FocusView {
       lv.hidden > 0 && h("p.small.soft", `${plural(lv.hidden, "line")} of a form you ruled out before ${lv.hidden === 1 ? "is" : "are"} hidden.`),
       lv.n > lv.hits.length && h("p.small.soft", `${lv.n} such lines in ${plural(lv.files, "file")}; these are the ones in the most used code.`)], lv.ask);
     if (a.suspects.length) step("Suspects", [h("p", "Lines that look like the symptom itself. Check each one."),
-      h("ul.f-routes", a.suspects.map(x => h("li", this.at(x.path, x.line), " ", h("span.soft.small", x.why), h("div", h("code.small", x.text)), this.judge(x.lens, x.text))))],
+      h("ul.f-routes", a.suspects.map(x => h("li", this.at(x.path, x.line), " ", h("span.soft.small", x.why), gone(x), h("div", h("code.small", x.text)), this.judge(x.lens, x.text))))],
       "Which of these could cause what you were asked about, and how would you prove it?");
+    const commit = c => h("li", h("span.soft.small", `${c.date} ${c.sha.slice(0, 8)} `), c.subject,
+      c.targets && c.targets.length ? h("div.small.soft", "Targeted: ", c.targets.slice(0, 4).map((t, j) => [j ? ", " : "", h("code", t.split("::")[1]), ` in ${t.split("::")[0].split("/").pop()}`])) : null,
+      h("details.f-peek", h("summary.small", "What it changed"),
+        c.lines.length ? h("ul.f-diff", c.lines.slice(0, 4).map(l => h("li", h("code.small" + (l.sign === "+" ? ".f-add" : ".f-del"), `${l.sign} ${l.text}`), h("span.soft.small", ` ${l.path.split("/").pop()}`)))) : null,
+        h("p.small", button("Read the whole diff, guess first", () => cx.go({ v: "change", c: c.sha, q: null }), { cls: "quiet", icon: "eye" }))));
+    const hot = a.hot || [];
+    if ((a.fixed && a.fixed.length) || hot.length) step("How it broke before", [
+      hot.length ? [h("p", "The files here that needed the most fixes. Code that broke before is where it breaks again:"),
+        h("ul.f-routes", hot.map(x => h("li", this.at(x.path, 1), h("span.soft.small", ` ${plural(x.fixes, "fix", "fixes")}` + (x.refines ? `, tidied ${x.refines}×` : "")))))] : null,
+      a.fixed && a.fixed.length ? [h("p", "Past fixes in these files, from git history. Guess what each one changed and why that fixed it, then open it."),
+        h("ul.f-routes.f-past", a.fixed.map(commit))] : null],
+      "Could the problem you were asked about be one of these coming back? What would tell you?");
+    const ad = a.added;
+    if (ad && ad.recipe && (ad.commits.length || ad.recipe.length)) step("How features were added", [
+      h("p", ad.from === "here" ? "Past features in these files. Most of them changed these kinds of file together:" : "No past feature here; across the repositories you have read, features changed these kinds of file together:"),
+      h("ul.small", ad.recipe.map(r => h("li", `${r.roles} (${Math.round(r.share * 100)}% of ${plural(r.n, "feature")})`))),
+      ad.commits.length ? h("ul.f-routes.f-past", ad.commits.map(commit)) : null],
+      "For the feature you were asked to add: which files will you change, and in what order?");
     this.o = { q: a.q, steps: sections.map(() => ({})), parts: a.parts, files: a.files };
     this.check = a.parts.length || a.files.length ? h("section.f-step.f-check", { id: "fs-check" }, h("h2", h("span.f-no", sections.length + 1), " Check yourself"),
       h("p", "Questions made only from this part, to show you know your way around it."), button("Start the check", () => this.quiz(), { icon: "next", cls: "main" })) : null;

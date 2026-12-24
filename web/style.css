@@ -666,3 +666,11 @@ details.s-more > summary { cursor: pointer; color: var(--soft); margin: 10px 0; 
 .focus .f-judge { margin-left: 6px; white-space: nowrap; }
 .focus .f-teach { margin: 18px 0; }
 .focus .f-teach .f-q { display: block; width: 100%; box-sizing: border-box; margin: 4px 0; }
+
+.f-diff { list-style: none; margin: .25rem 0 0; padding: 0; }
+.f-diff code { white-space: pre-wrap; word-break: break-word; }
+.f-add { color: var(--ok, #1a7f37); }
+.f-del { color: var(--bad, #b42318); }
+.f-past > li { margin-bottom: .6rem; }
+.f-gone { color: var(--warn, #9a6700); margin-left: .35rem; }
+.f-peek summary { cursor: pointer; }

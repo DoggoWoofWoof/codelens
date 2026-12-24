@@ -57,12 +57,44 @@ def running(port: int) -> bool:
         return False
 
 
+def learn(argv):
+    """codelens learn: read repositories' commit history into your memory file (counts and line forms only)."""
+    from .passes.history import learn as read_folders, learn_org
+    a = argparse.ArgumentParser(prog="codelens learn", description="Read what past fixes and features did, from git history, into "
+                                "~/.codelens/learned.json. Only counts and line forms are kept; no code and no commit messages.")
+    a.add_argument("folders", nargs="*", help="repository folders on this machine")
+    a.add_argument("--org", help="every repository of a GitHub organization or user you can read (needs the gh CLI, signed in)")
+    a.add_argument("--limit", type=int, default=5000, help="at most this many repositories of the organization")
+    a.add_argument("--commits", type=int, default=3000, help="the last this many commits of each repository")
+    a.add_argument("--again", action="store_true", help="read repositories again even if nothing was pushed since the last read")
+    args = a.parse_args(argv)
+    if not args.folders and not args.org:
+        a.error("give folders, or --org NAME")
+
+    def show(row):
+        print(row.get("repo"), row.get("error") or f"{row['kinds']}; fixes touched most: {row['top']}")
+        for rc in row.get("recipes") or []:
+            print(f"  features change {rc['roles']} ({rc['share']:.0%})")
+        for sym, top in (row.get("by_symptom") or {}).items():
+            print(f"  {sym}: {top}")
+    for row in read_folders(args.folders, args.commits) if args.folders else []:
+        show(row)
+    if args.org:
+        try:
+            learn_org(args.org, args.commits, args.limit, args.again, say=lambda m: print(m, flush=True))
+        except RuntimeError as e:
+            print(e)
+            return 1
+
+
 def main():
     for out in (sys.stdout, sys.stderr):
         if hasattr(out, "reconfigure"):
             out.reconfigure(encoding="utf-8", errors="replace")
     if len(sys.argv) > 2 and sys.argv[1] == "check":
         return check(sys.argv[2])
+    if len(sys.argv) > 1 and sys.argv[1] == "learn":                    # read commit history into ~/.codelens/learned.json
+        return learn(sys.argv[2:])
     if sys.argv[1:] == ["site"]:
         from . import site
         return print(site.write())

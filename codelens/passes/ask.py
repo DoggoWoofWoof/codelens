@@ -88,13 +88,15 @@ SYMPTOMS = [
     ("cost", r"cost|cheap|expensive|spend|bill|price|token|budget|money|\$", ["model", "budget", "cache", "network", "retry"]),
     ("hangs", r"hang|stuck|indefinite|forever|never|freez|spin|infinite|endless|long", ["timeout", "stream", "swallow", "retry", "wait", "loading", "budget"]),
     ("fails", r"load|blank|empty|broken|break|error|fail|crash|missing|show|appear|work|404|500", ["swallow", "errors", "loading", "network", "timeout"]),
-    ("wrong", r"wrong|incorrect|stale|old|duplicate|outdated|mismatch", ["cache", "swallow", "parallel"]),
+    ("wrong", r"wrong|incorrect|stale|old|duplicate|outdated|mismatch|reset|jump|flicker|lose|lost|disappear|revert|vanish", ["cache", "swallow", "parallel"]),
     ("add", r"add|intermediate|progress|step|feature|show.*while", ["stream", "model", "parallel"]),
 ]
 WORDS = re.compile(r"[A-Za-z][A-Za-z0-9_-]+")
 STOPWORDS = set("""why what how is it the a an and or to of in on for my this that does do did isnt isn't doesnt dont not no make
 take takes took get gets got can could should would be been being when where which who with without from by at as so much more
-less very too up out its it's are was were reduce increase improve better lot lots there their they them have has had""".split())
+less very too up out its it's are was were reduce increase improve better lot lots there their they them have has had
+new some all any one way thing things we i me our you your need needs want let lets will just also please then than into
+over under after before every each other another""".split())
 MAX_HITS = 8
 CODE = re.compile(r"\.(py|ts|tsx|js|jsx|mjs|go|rs|java|kt|rb|php|cs)$")
 IMPORT_PY = re.compile(r"^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+(?:\(([^)]*)\)|([^\n#]+))", re.M)
@@ -221,7 +223,38 @@ class Ask:
                 "parts": [{"path": d} for d in (sc or {}).get("folders", [])], "files": (sc or {}).get("files", []),
                 "nfiles": len(files), "enter": self.enter(sc), "libs": self.libs(files, texts),
                 "suspects": self.suspects(texts, syms), "levers": levers,
+                "fixed": self.fixed(files, syms, [x["id"] for x in levers]),
+                "added": self.added(files) if "add" in syms else [],
+                "hot": self.hot(files),
                 "order": self.order(syms)}
+
+    def fixed(self, files, syms, lenses):
+        from .history import fixes_for
+        try:
+            return fixes_for(self.p, files, syms, lenses)
+        except Exception:                      # a repository git cannot read (shallow, odd packs) still gets its answer
+            return []
+
+    def added(self, files):
+        """How features were added in this part before: the commits, and which kinds of file they changed together. With
+        no history here, the kinds of file features changed together in every repository learned."""
+        from .explainback import load
+        from .history import learned_recipe, past, recipe
+        try:
+            rows = past(self.p, files, ("feature",), k=40)
+        except Exception:
+            rows = []
+        if rows:
+            return {"recipe": recipe(rows), "commits": rows[:6], "from": "here"}
+        rec = learned_recipe(load())
+        return {"recipe": rec, "commits": [], "from": "learned"} if rec else []
+
+    def hot(self, files):
+        from .history import hot
+        try:
+            return hot(self.p, files)
+        except Exception:
+            return []
 
     def enter(self, sc):
         if not sc:
@@ -354,20 +387,24 @@ def ask(p, q: str) -> dict:
         return {"q": q, "question": False}
     a = p.once("ask_obj", lambda: Ask(p))
     from .explainback import load, muted, score
+    from .history import prior, removed_by
     d = load()
     o = dict(p.once(f"ask:{q.lower()}:{len(d['added'])}", lambda: a.answer(q)))
     # your verdicts so far, from every project: kinds that turned out to matter first, forms you ruled out hidden
     levers = []
     for lv in o["levers"]:
-        hits = [h for h in lv["hits"] if not muted(d, lv["id"], h["text"])]
-        hits.sort(key=lambda h: -score(d, lv["id"], h["text"]))
+        hits = [{**h, "removed": removed_by(d, lv["id"], h["text"])} for h in lv["hits"] if not muted(d, lv["id"], h["text"])]
+        # a line written the way past fixes kept taking out comes first; then the forms your verdicts say matter
+        hits.sort(key=lambda h: (-min(h["removed"], 5), -score(d, lv["id"], h["text"])))
         if hits:
-            levers.append({**lv, "hits": hits, "weight": round(score(d, lv["id"]), 2), "hidden": len(lv["hits"]) - len(hits)})
+            levers.append({**lv, "hits": hits, "weight": round(score(d, lv["id"]), 2), "hidden": len(lv["hits"]) - len(hits),
+                           "prior": round(prior(d, o["symptoms"], lv["id"]), 2)})
     order = {l: i for i, l in enumerate(x["id"] for x in o["levers"])}
-    levers.sort(key=lambda lv: (-round(lv["weight"], 1), order[lv["id"]]))
+    # your own verdicts first; then how often past fixes for these symptoms touched each kind, across every repo learned
+    levers.sort(key=lambda lv: (-round(lv["weight"], 1), -round(lv["prior"], 1), order[lv["id"]]))
     o["levers"] = levers
-    o["suspects"] = [x for x in o["suspects"] if not muted(d, x["lens"], x["text"])]
-    o["learned"] = {"verdicts": sum(v.get("real", 0) + v.get("not", 0) for v in d["lenses"].values()), "added": len(d["added"])}
+    o["suspects"] = [{**x, "removed": removed_by(d, x["lens"], x["text"])} for x in o["suspects"] if not muted(d, x["lens"], x["text"])]
+    o["learned"] = {"repos": len((d.get("history") or {}).get("repos") or {}), "verdicts": sum(v.get("real", 0) + v.get("not", 0) for v in d["lenses"].values()), "added": len(d["added"])}
     return o
 
 
@@ -379,6 +416,7 @@ def ask_brief(p, q: str) -> str:
          "Facts found in the code by CodeLens; every `path:line` can be opened. Teach this with the repo-tutor skill: start from",
          "one real run, explain each lever from its smallest version, and test with the what-if questions.", "",
          f"Topic: {o['topic'] or 'the whole repository'} ({o['nfiles']} files). Symptoms: {', '.join(o['symptoms']) or 'none named'}.", "",
+         *(["## Fixed before in this part (read how it was mended)"] + [f"- {x['date']} {x['sha'][:8]} {x['subject']} (touched: {', '.join(list(x['lenses'])[:3]) or 'no lever kind'})" for x in o.get("fixed", [])] + [""] if o.get("fixed") else []),
          "## How to work it"] + [f"{i}. {s}" for i, s in enumerate(o["order"], 1)]
     if o["enter"]:
         L += ["", "## Where it is entered"] + [f"- {e['kind']}: {e['text']} ({e['path']}:{e['line']})" for e in o["enter"]]
