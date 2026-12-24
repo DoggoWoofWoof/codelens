@@ -111,7 +111,7 @@ export class FocusView {
   drawAsk() {
     const a = this.a, cx = this.cx, key = `ask:${a.q.toLowerCase()}`;
     const st = () => pref.get(key, {});
-    const code = x => h("li", this.at(x.path, x.line), " ", h("code.small", x.text));
+    const code = (x, lens) => h("li", this.at(x.path, x.line), " ", h("code.small", x.text), this.judge(lens, x.text));
     const sections = [];
     const step = (title, body, ask) => {
       const i = sections.length, done = !!st()[i];
@@ -129,10 +129,11 @@ export class FocusView {
         h("dl.f-talk", Object.entries(by).map(([on, ks]) => [h("dt", h("code", on)), h("dd", ks.map((k, j) => [j ? ", " : "", h("button.link", { type: "button", onclick: () => cx.show(k.path, [k.line, 0, k.line, 999]) }, k.name)]))]))],
         `For each option above: what happens if it doubles, or is removed?`);
     }
-    for (const lv of a.levers) step(lv.title, [h("p", lv.why), h("ul.f-routes", lv.hits.map(code)),
+    for (const lv of a.levers) step(lv.title, [h("p", lv.why), h("ul.f-routes", lv.hits.map(x => code(x, lv.id))),
+      lv.hidden > 0 && h("p.small.soft", `${plural(lv.hidden, "line")} of a form you ruled out before ${lv.hidden === 1 ? "is" : "are"} hidden.`),
       lv.n > lv.hits.length && h("p.small.soft", `${lv.n} such lines in ${plural(lv.files, "file")}; these are the ones in the most used code.`)], lv.ask);
     if (a.suspects.length) step("Suspects", [h("p", "Lines that look like the symptom itself. Check each one."),
-      h("ul.f-routes", a.suspects.map(x => h("li", this.at(x.path, x.line), " ", h("span.soft.small", x.why), h("div", h("code.small", x.text)))))],
+      h("ul.f-routes", a.suspects.map(x => h("li", this.at(x.path, x.line), " ", h("span.soft.small", x.why), h("div", h("code.small", x.text)), this.judge(x.lens, x.text))))],
       "Which of these could cause what you were asked about, and how would you prove it?");
     this.o = { q: a.q, steps: sections.map(() => ({})), parts: a.parts, files: a.files };
     this.check = a.parts.length || a.files.length ? h("section.f-step.f-check", { id: "fs-check" }, h("h2", h("span.f-no", sections.length + 1), " Check yourself"),
@@ -143,13 +144,68 @@ export class FocusView {
       h("div.f-said", h("p", h("b", "How to work it")), h("ol", a.order.map(x => h("li", x)))),
       this.abar = h("div"),
       h("p.small.soft", button("Copy tutor brief for this", e => this.copyAsk(e.currentTarget), { icon: "script" }), " paste into Claude with skills/repo-tutor to be taught it by questions."),
-      sections, this.check);
+      sections, this.gate(), this.check, this.teachBox());
     this.askMeter();
   }
 
+  // "Real cause" / "Not it": kept in ~/.codelens/learned.json and used on every project after (passes/explainback.py)
+  judge(lens, text) {
+    const out = h("span.f-judge");
+    const send = async v => {
+      try { await this.cx.p.post("verdict", { lens, text, verdict: v }); fill(out, h("span.soft.small", v === "real" ? " kept as a real cause" : " kept as not it")); }
+      catch (e) { fill(out, h("span.soft.small", " could not keep it")); }
+    };
+    fill(out, h("button.link.small", { type: "button", title: "This turned out to cause it. Levers like it will rank higher in every project.", onclick: () => send("real") }, "Real cause"),
+      h("span.soft.small", " · "), h("button.link.small", { type: "button", title: "Checked, and this was not it. After three, lines of this form stop showing.", onclick: () => send("not") }, "Not it"));
+    return out;
+  }
+
+  // the finish line: your own cause chain, checked line by line against the code; no model involved
+  gate() {
+    const a = this.a, key = `ask:${a.q.toLowerCase()}`, saved = pref.get(key + ":chain", {});
+    const chain = h("textarea.f-chain", { rows: 5, placeholder: "One step a line: path:line, then what happens there in the names on that line. For example:\nsrc/screens/Report.tsx:42 onPress calls startReport with the filters\nsrc/api/reports.ts:17 startReport posts to /api/reports and awaits the reply\nbackend/routers/reports.py:88 create_report waits for the model with no timeout" }, saved.chain || "");
+    const exp = h("input.f-q", { placeholder: "The experiment: what you would log, time or test, and at which file:line", value: saved.experiment || "" });
+    const wi = h("input.f-q", { placeholder: "What if your cause were wrong: what else would you expect to see?", value: saved.whatif || "" });
+    const res = h("div.f-result");
+    const run = async () => {
+      const body = { q: a.q, chain: chain.value, experiment: exp.value, whatif: wi.value, start: a.enter.map(e => e.path) };
+      pref.set(key + ":chain", body);
+      fill(res, h("p.soft", "Checking against the code…"));
+      let R;
+      try { R = await this.cx.p.post("explain", body); } catch (e) { fill(res, h("p.soft", `Could not check: ${e.message || e}`)); return; }
+      fill(res, h("ol.f-steps", R.steps.map(st => h("li" + (st.ok ? ".ok" : ".bad"), st.ok ? "✓ " : "✗ ", st.path ? this.at(st.path, st.line) : h("span", st.raw.slice(0, 60)),
+          st.link && h("span.soft.small", ` (${st.link})`), st.text && h("div", h("code.small", st.text)),
+          st.why.map(w => h("div.small", w)), st.note && h("div.small.soft", st.note)))),
+        R.gaps.length > 0 && h("ul.f-gaps", R.gaps.map(g => h("li.small", g))),
+        R.done && h("p", h("b", "Every step holds in the code. "), "Now run the experiment: until it agrees, this is a well-founded guess, not a finding."));
+      const n = pref.get(key, {}); n.explained = !!R.done; pref.set(key, n); this.askMeter();
+    };
+    return h("section.f-step.f-gate", h("h2", h("span.f-no", "✎"), " Explain it back"),
+      h("p", "Write the cause in your own words as a chain from what starts it to what you see. Each step is checked against the code: the line exists, your words are on it or in its function, and the run can really get from one step to the next. A suspect is not a finding until this holds and the experiment agrees."),
+      chain, exp, wi, h("p", button("Check my explanation", run, { icon: "next", cls: "main" })), res);
+  }
+
+  // patterns of your own: a house retry helper, a client this codebase spells its own way; found in every project after
+  teachBox() {
+    const lens = h("input.f-q", { placeholder: "kind, e.g. retry or network (or a new one)" });
+    const pat = h("input.f-q", { placeholder: "pattern, e.g. withRetry\\(|callWarehouse\\(" });
+    const note = h("input.f-q", { placeholder: "why it matters (optional)" });
+    const out = h("p.small.soft");
+    const send = async () => {
+      try {
+        const R = await this.cx.p.post("teach", { lens: lens.value.trim(), pattern: pat.value, note: note.value });
+        out.textContent = R.ok ? `Kept. ${plural(R.added.length, "pattern")} of yours are now looked for in every project; ask again to see them.` : R.error;
+      } catch (e) { out.textContent = `Could not keep it: ${e.message || e}`; }
+    };
+    const box = h("details.f-teach", h("summary", "Teach it a pattern"), h("p.small", "When you find a lever CodeLens missed, add its pattern once."), lens, pat, note, h("p", button("Keep", send, {})), out);
+    this.cx.p.get("memory", {}).then(m => box.append(h("p.small.soft", `Learned so far: ${Object.values(m.lenses).reduce((t, v) => t + (v.real || 0) + (v.not || 0), 0)} verdicts, ${plural(m.added.length, "pattern")} you added, ${plural(m.chains, "explanation")} that held. Kept in ${m.where}; it is a plain file you can read, edit and carry.`))).catch(() => {});
+    return box;
+  }
+
   askMeter() {
-    const n = this.main.querySelectorAll(".f-step:not(.f-check)").length, done = this.main.querySelectorAll(".f-step.done").length;
-    fill(this.abar, h("div.small.soft.num", done >= n ? "Finished: you know where to look and what to change." : `${done} of ${n} steps`), h("div.meter", h("i", { style: { width: 100 * done / Math.max(1, n) + "%" } })));
+    const n = this.main.querySelectorAll(".f-step:not(.f-check):not(.f-gate)").length + 1, explained = !!pref.get(`ask:${this.a.q.toLowerCase()}`, {}).explained;
+    const done = this.main.querySelectorAll(".f-step.done").length + (explained ? 1 : 0);
+    fill(this.abar, h("div.small.soft.num", done >= n ? "Finished: you explained the cause and every step holds in the code. Now prove it with the experiment." : explained ? `${done} of ${n} steps` : `${done} of ${n} steps; it finishes when your explanation holds`), h("div.meter", h("i", { style: { width: 100 * done / Math.max(1, n) + "%" } })));
   }
 
   async copyAsk(btn) {

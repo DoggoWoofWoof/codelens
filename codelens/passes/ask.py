@@ -168,6 +168,19 @@ class Ask:
         if not lenses:
             lenses = ["network", "timeout", "swallow", "model", "cache"]
         lenses.append("measure")
+        # patterns you taught it (explainback.teach): scanned for in every project from then on
+        from .explainback import load
+        pats = {l: [COMPILED[l]] for l in lenses}
+        for a in load()["added"]:
+            try:
+                rx = re.compile(a["pattern"])
+            except re.error:
+                continue
+            if a["lens"] not in LENSES:
+                LENSES[a["lens"]] = (a["lens"].replace("_", " ").capitalize(), a["pattern"], a.get("note") or "A kind of lever you added.", "What if this were the cause?")
+            pats.setdefault(a["lens"], []).append(rx)
+            if a["lens"] not in lenses:
+                lenses.insert(len(lenses) - 1, a["lens"])
         word, sc = self.topic(q)
         files = self.files(sc)
         users = lambda f: len(self.focus.users_of.get(f, ()))
@@ -185,7 +198,7 @@ class Ask:
                 if not s or len(s) > 400:
                     continue
                 for l in lenses:
-                    if COMPILED[l].search(s):
+                    if any(rx.search(s) for rx in pats[l]):
                         hits[l].append((f, i, s))
 
         # rank each lens: code lines before comments, files used most first, few per file so one file cannot fill it
@@ -303,9 +316,9 @@ class Ask:
                 if ("hangs" in syms or "slow" in syms or "fails" in syms) and net.search(st) and re.search(r"\bawait\b|\bfetch\(|requests\.|httpx\.|urlopen", st):
                     near = "\n".join(lines[max(0, i - 12): i + 12])
                     if not tmo.search(near):
-                        out.append({"path": f, "line": i + 1, "text": st[:200], "why": "leaves the process with no time limit within 12 lines"})
+                        out.append({"path": f, "line": i + 1, "text": st[:200], "lens": "timeout", "why": "leaves the process with no time limit within 12 lines"})
                 if ("fails" in syms or "hangs" in syms or "wrong" in syms) and drop.search(st):
-                    out.append({"path": f, "line": i + 1, "text": st[:200], "why": "catches an error; check that the user still hears about it"})
+                    out.append({"path": f, "line": i + 1, "text": st[:200], "lens": "swallow", "why": "catches an error; check that the user still hears about it"})
         users = lambda f: len(self.focus.users_of.get(f, ()))
         out.sort(key=lambda r: (-users(r["path"]), r["path"], r["line"]))
         per, keep = Counter(), []
@@ -340,7 +353,22 @@ def ask(p, q: str) -> dict:
     if not is_question(q):
         return {"q": q, "question": False}
     a = p.once("ask_obj", lambda: Ask(p))
-    return p.once(f"ask:{q.lower()}", lambda: a.answer(q))
+    from .explainback import load, muted, score
+    d = load()
+    o = dict(p.once(f"ask:{q.lower()}:{len(d['added'])}", lambda: a.answer(q)))
+    # your verdicts so far, from every project: kinds that turned out to matter first, forms you ruled out hidden
+    levers = []
+    for lv in o["levers"]:
+        hits = [h for h in lv["hits"] if not muted(d, lv["id"], h["text"])]
+        hits.sort(key=lambda h: -score(d, lv["id"], h["text"]))
+        if hits:
+            levers.append({**lv, "hits": hits, "weight": round(score(d, lv["id"]), 2), "hidden": len(lv["hits"]) - len(hits)})
+    order = {l: i for i, l in enumerate(x["id"] for x in o["levers"])}
+    levers.sort(key=lambda lv: (-round(lv["weight"], 1), order[lv["id"]]))
+    o["levers"] = levers
+    o["suspects"] = [x for x in o["suspects"] if not muted(d, x["lens"], x["text"])]
+    o["learned"] = {"verdicts": sum(v.get("real", 0) + v.get("not", 0) for v in d["lenses"].values()), "added": len(d["added"])}
+    return o
 
 
 def ask_brief(p, q: str) -> str:

@@ -657,3 +657,12 @@ details.s-more > summary { cursor: pointer; color: var(--soft); margin: 10px 0; 
 .f-tick { font-size: 13px; color: var(--soft); }
 .focus code.small { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 .focus .f-said ol { margin: 4px 0 0; padding-left: 20px; display: grid; gap: 3px; list-style: decimal; }
+.focus .f-chain { width: 100%; box-sizing: border-box; font: 12px/1.5 var(--mono, monospace); padding: 8px 10px; border: 1px solid var(--line, #8886); border-radius: 8px; background: transparent; color: inherit; margin: 6px 0; }
+.focus .f-gate .f-q { display: block; width: 100%; box-sizing: border-box; margin: 4px 0; padding: 6px 10px; border: 1px solid var(--line, #8886); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+.focus .f-steps { padding-left: 20px; display: grid; gap: 6px; }
+.focus .f-steps li.ok { color: inherit; }
+.focus .f-steps li.bad > .small { color: var(--bad, #d55); }
+.focus .f-gaps { color: var(--bad, #d55); padding-left: 18px; }
+.focus .f-judge { margin-left: 6px; white-space: nowrap; }
+.focus .f-teach { margin: 18px 0; }
+.focus .f-teach .f-q { display: block; width: 100%; box-sizing: border-box; margin: 4px 0; }

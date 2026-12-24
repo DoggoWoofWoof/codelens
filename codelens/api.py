@@ -22,6 +22,7 @@ from .passes.features import features
 from .passes.tutor import tutor
 from .passes.focus import focus, focus_brief
 from .passes.ask import ask, ask_brief
+from .passes.explainback import check_chain, memory, teach, verdict
 from .passes.walkit import walk as walk_it
 from .passes import graph
 from .passes.control import Chart
@@ -266,6 +267,7 @@ READ = {
     "focus": lambda p, q: focus(p, str(q.get("q") or "")),
     "focus_brief": lambda p, q: {"markdown": focus_brief(p, str(q.get("q") or ""))},
     "ask": lambda p, q: ask(p, str(q.get("q") or "")),
+    "memory": lambda p, q: memory(),
     "ask_brief": lambda p, q: {"markdown": ask_brief(p, str(q.get("q") or ""))},
     "file": lambda p, q: file_view(p, q.get("path", "")),
     "symbol": get_symbol,
@@ -302,4 +304,5 @@ def walk_one(p, body, rest):
     return walk_it(p, sid, inputs, flips)
 
 
-DO = {"model": build_model, "screen": screen, "change": check, "walk": walk_one}
+DO = {"model": build_model, "screen": screen, "change": check, "walk": walk_one,
+      "explain": lambda p, b, rest: check_chain(p, b), "verdict": lambda p, b, rest: verdict(b), "teach": lambda p, b, rest: teach(b)}
