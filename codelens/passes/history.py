@@ -131,13 +131,15 @@ def role(path: str) -> str:
     return "other"
 
 
-def mine_git(root, n=3000, paths=None, relative=True):
+def mine_git(root, n=3000, paths=None, relative=True, branches=False):
     """Every commit among the last n (no merges), from the git program in one call with no-context diffs: its kind, the
     symptoms its subject names, the roles of the files it touched together, the functions it targeted (from the diff's
     hunk headers), the kinds of lever its changed lines touch, a few of those lines, and the forms of lever lines it took
     out for good (`gone`). `paths`: only commits touching these files (relative to root). `relative`: paths as seen from
-    root, for a project that is a folder inside a bigger repository (off for a bare clone). None when git is missing."""
-    args = [f"-n{n}", "--no-merges"]
+    root, for a project that is a folder inside a bigger repository (off for a bare clone). `branches`: every branch, not
+    only the one checked out (a team that works on `stage` and merges to `main` rarely has its fixes on `main` alone).
+    None when git is missing."""
+    args = [f"-n{n}", "--no-merges"] + (["--branches"] if branches else [])
     if paths:
         args += ["--full-diff", "--", *paths]   # the commits that touched these, read whole: a feature's other files count
     text = _git_log(root, ["-U0", "--no-ext-diff", "-p"], args, relative)
@@ -387,7 +389,7 @@ def learn_dir(root, name, n=3000, relative=True, extra=None):
     """Read one repository's history and keep its counts in the memory file under `name`, replacing what an earlier read
     of it left (so reading again never counts twice). Returns a summary, or None when git could not read it."""
     from .explainback import LOCK, load, save
-    every = mine_git(root, n, relative=relative)
+    every = mine_git(root, n, relative=relative, branches=True)
     if every is None:
         from .gitread import Folder, Repo, _git_dir
         git = _git_dir(Path(root))
@@ -484,8 +486,8 @@ def learn_org(org, n=3000, limit=5000, again=False, say=print):
         tmp = Path(tempfile.mkdtemp(prefix="codelens-learn-"))
         try:
             dest = tmp / "repo.git"
-            r = subprocess.run([gh, "repo", "clone", name, str(dest), "--", "--bare", "--quiet", "--no-tags", f"--depth={n}"],
-                               capture_output=True, timeout=1800)
+            r = subprocess.run([gh, "repo", "clone", name, str(dest), "--", "--bare", "--quiet", "--no-tags", f"--depth={n}",
+                                "--no-single-branch"], capture_output=True, timeout=1800)   # every branch, as a local read sees
             if r.returncode != 0:
                 say(f"[{i}/{len(repos)}] {name}: could not clone ({r.stderr.decode('utf-8', 'replace').strip()[:120]})")
                 continue
@@ -496,8 +498,28 @@ def learn_org(org, n=3000, limit=5000, again=False, say=print):
         except subprocess.TimeoutExpired:
             say(f"[{i}/{len(repos)}] {name}: took too long, left out")
         finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            remove(tmp)
     return done
+
+
+def remove(path):
+    """Delete a folder git wrote. Git makes its object files read-only, which a plain rmtree cannot delete on Windows:
+    make each writable and try again, so no clone is left behind."""
+    import os
+    import stat
+
+    def again(func, p, *_):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            pass
+    try:
+        shutil.rmtree(path, onexc=again)
+    except TypeError:                            # before Python 3.12
+        shutil.rmtree(path, onerror=again)
+    except OSError:
+        pass
 
 
 def prior(d: dict, symptoms, lens: str) -> float:
