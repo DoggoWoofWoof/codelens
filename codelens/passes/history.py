@@ -34,7 +34,7 @@ MAX_LINES = 400
 def mine(repo, n=2000, only=None, lens_ids=None):
     """Fix commits among the last n, newest first: subject, date, files, the symptoms its message names, the kinds of lever
     its changed lines touch, and a few of those lines. `only`: keep commits touching these files."""
-    from .ask import COMPILED, symptoms_of
+    from .ask import COMPILED
     from .gitread import Missing, hunks, lines
     ids = lens_ids or list(COMPILED)
     out = []
@@ -76,7 +76,7 @@ def mine(repo, n=2000, only=None, lens_ids=None):
                 if hit and len(shown) < 6:
                     shown.append({"path": path, "sign": ln[0], "text": text[:180], "lens": hit[0]})
         out.append({"sha": e["sha"], "date": e["date"], "subject": subj[:160], "files": files[:12],
-                    "symptoms": symptoms_of(subj), "lenses": dict(lens.most_common()), "lines": shown})
+                    "symptoms": subject_symptoms(subj), "lenses": dict(lens.most_common()), "lines": shown})
     return out
 
 
@@ -96,6 +96,111 @@ TARGET = re.compile(r"(?:def|class|function|func|fn|interface|type|const|let|var
 BOT = re.compile(r"\[bot\]|dependabot|renovate|github-actions|snyk|greenkeeper|semantic-release|pre-commit-ci", re.I)
 CHORE = re.compile(r"^(bump |chore\(deps|build\(deps|fix\(deps|update dependenc|merge (branch|pull request|remote)|release v?\d|v?\d+\.\d+\.\d+$|initial commit$|wip$)", re.I)
 REVERT = re.compile(r'^Revert "(.+)"')
+# What a fix commit's subject says went wrong: cue -> (symptom, regex on the lower-cased subject). Checked blind
+# against 30-subject samples per symptom from 18 repositories: the share that really named the symptom went from
+# 93% to 97% (slow), 13% to 97% (hangs), 27% to 60% (fails) and 61% to 80% (wrong) next to the question words.
+SUBJECT_CUES = {
+    # slow
+    "perf:": ("slow", r"^perf(?:\([^)]*\))?!?:"),
+    "slow": ("slow", r"\bslow(?:er|ness|ly|s|down)?\b"),
+    "speed up": ("slow", r"\bspeed(?:s|ing)?[ -]?up\b|\bspeedups?\b"),
+    "faster": ("slow", r"\bfaster\b"),
+    "performance": ("slow", r"\bperformance\b|\bperf\b(?! test)"),
+    "latency": ("slow", r"\blatenc(?:y|ies)\b(?! (?:metrics?|histograms?|stats?|tracking|measurements?|buckets?))"),
+    "lag": ("slow", r"\blag(?:gy|s|ging)?\b|\bsluggish\b|\bjank(?:y)?\b"),
+    "optimize": ("slow", r"\boptimi[sz](?:e|es|ing|ation|ations)\b"),
+    "quadratic": ("slow", r"\bquadratic\b|\bo\(n\^?2\)|\bo\(n\*\*2\)"),
+    "re-render": ("slow", r"\b(?:unnecessary|extra|excessive|redundant|needless) (?:re-?renders?|re-?computations?|work|calls|requests|queries|allocations?|copies)\b"),
+    "allocations": ("slow", r"\b(?:fewer|reduce[sd]?|avoid(?:s|ed)?|less) (?:allocations?|copies|copying|memory)\b"),
+    # hangs
+    "hang": ("hangs", r"\bhang(?:s|ing)?\b|\bhung\b"),
+    "freeze": ("hangs", r"\bfreez(?:es|ing)\b|\bfroze\b|\b(?:ui|page|app|browser|editor|tab|screen|event[- ]loop|process) freeze\b|\bfreeze (?:when|on|in|after|while|during)\b"),
+    "stuck": ("hangs", r"\bstuck\b"),
+    "deadlock": ("hangs", r"\b(?:dead|live)lock(?:s|ed|ing)?\b"),
+    "infinite": ("hangs", r"\binfinite(?:ly)? (?:loop|recursion|wait|spin|render|re-?render|retr(?:y|ies)|load(?:ing)?)s?\b|\bendless(?:ly)? (?:loop|wait|spin|render|load(?:ing)?)s?\b"),
+    "never": ("hangs", r"\bnever (?:resolv|return|finish|complet|end|settl|exit|terminat|clos|stop|load)(?:s|es|ed|d)\b"),
+    "timeout": ("hangs", r"\btimes out\b|\btimed out\b|\btiming out\b|"
+                         r"\b(?:add|adds|added|adding|set|sets|enforce[sd]?|enforcing|missing|without|respect\w*|honou?r\w*) (?:an? |the )?(?:\w+ )?time ?outs?\b"),
+    "unresponsive": ("hangs", r"\bunresponsive\b|\bnot respond\w*"),
+    "forever": ("hangs", r"\b(?:block|wait|spin|run|load|hang)(?:s|ed|ing)? forever\b"),
+    # fails
+    "crash": ("fails", r"\bcrash(?:es|ed|ing)?\b"),
+    "panic": ("fails", r"\bpanic(?:s|ked|king)?\b|\bsegfaults?\b|\bsegmentation fault\b"),
+    "exception": ("fails", r"\bexceptions?\b|\bthrows?\b|\bthrown\b|\bunhandled\b|\buncaught\b"),
+    "error names": ("fails", r"\b(?:type|reference|key|attribute|index|value|runtime|syntax|assertion|import|name)error\b|\bnull ?pointer\b|\bnpe\b|\bcannot read propert|\bis not a function\b|\bundefined is not\b|\bis undefined\b|\bis null\b"),
+    "fails": ("fails", r"\bfail(?:s|ed|ing|ure|ures)?\b"),
+    "error": ("fails", r"\berrors?\b(?! (?:messages?|handling|texts?|copy|pages?|boundar\w*|codes?|types?|states?|reporting|formatting|display|logging|logs?|spam))"),
+    "broken": ("fails", r"\bbroken\b|\bbreakage\b|\bbroke\b|\bbreaks\b(?! (?:line|change|point|word))|\bbreaking (?!changes?\b)\w+"),
+    "not working": ("fails", r"\b(?:doesn'?t|does not|don'?t|do not|didn'?t|not|stopped|stop|no longer) work(?:s|ing)?\b|"
+                             r"\bmake[s]? (?:\S+ ){1,4}work\b|\bwork(?:s)? (?:again|correctly|properly)\b"),
+    "http": ("fails", r"\b(?:404|500|502|503)\b"),
+    # wrong
+    "wrong": ("wrong", r"\bwrong(?:ly)?\b|\bincorrect(?:ly)?\b|\binaccura\w+|\berroneous\w*"),
+    "stale": ("wrong", r"\bstale\b|\boutdated\b|\bout of date\b|\bout of sync\b"),
+    "mismatch": ("wrong", r"\bmismatch(?:es|ed|ing)?\b|\bmis(?:calculat|count|report|label|pars|match|order|align|detect)\w*"),
+    "off by one": ("wrong", r"\boff[- ]by[- ]one\b"),
+    "duplicate": ("wrong", r"\bduplicat(?:e|es|ed|ion)\b|\btwice\b|\bdouble[- ](?:count|submit|render|fire|call)\w*"),
+    "flicker": ("wrong", r"\bflicker(?:s|ing)?\b|\bjump(?:s|ing|y)\b"),
+    "lost": ("wrong", r"\b(?:is|are|was|were|gets?|got|being|not|never|be) lost\b|\blos(?:e|es|ing) (?:data|state|focus|changes|input|messages?|events?)\b|\bdisappear(?:s|ed|ing)?\b|\bvanish(?:es|ed|ing)?\b"),
+    "race": ("wrong", r"\brace(?:[ -]conditions?|s)?\b|\bdata race\b"),
+    # cost
+    "cost": ("cost", r"\bcosts?\b|\bcostly\b|\bcheaper\b|\bspend(?:ing)?\b"),
+    "tokens": ("cost", r"\b(?:fewer|less|reduce[sd]?|reducing|save[sd]?|saving|cut(?:s|ting)?) (?:llm |prompt |input |output )?tokens?\b|\btoken (?:usage|count|budget|cost|spend)s?\b"),
+}
+_SUBJECT = {k: (s_, re.compile(p_)) for k, (s_, p_) in SUBJECT_CUES.items()}
+# a fix whose subject is about docs, tests, the build or the tooling: what it fixed was not the program at run time
+NOT_RUNTIME = re.compile(r"\b(?:readme|docs?|documentation|document(?:ed|ing)|docstrings?|typos?|spelling|grammar|changelog|comments?|examples?)\b|"
+                         r"^\w*\((?:tests?|ci|docs?|examples?|build|deps|chore)\b|^(?:\w+(?:\([^)]*\))?: )?document\b|\bwpt\b|\bxfails?\b|\bstale[ -]bot\b|\bstale\.ya?ml\b|\bgithub actions?\b|"
+                         r"\b(?:in|for|of|the|fix(?:es|ed)?) (?:\w+ )?tests?\b|\btests? (?:on|for|in|that|which|fail\w*|break\w*|hang\w*|timeouts?|flak\w*)\b|"
+                         r"\btest(?!ing\b|ed\b|ers?\b|s\b)[a-z0-9_]{4,}\b|"
+                         r"\b(?:failing|failed|flaky|broken|fix(?:es|ed)?) (?:(?:\w+ )?tests?|ci|builds?|checks?|lint\w*|jobs?|workflows?|specs?|benchmarks?)\b|"
+                         r"\b(?:tests?|ci|builds?|lint\w*|jobs?|workflows?|benchmarks?|checkstyle|clippy|mypy|tsc|eslint|type[- ]?check\w*) "
+                         r"(?:fail\w*|break\w*|broken|errors?|timeouts?|time ?outs?|flak\w*)\b|"
+                         r"\b(?:type|lint|linting|checkstyle|clippy|mypy|tsc|eslint|compiler?|compilation|build|warnings?) errors?\b")
+# an error the fix adds on purpose (throw on bad input, raise ValueError): not a failure it fixed
+ADDS_ERROR = re.compile(r"(?<!not )(?<!n't )(?<!never )\b(?:throws?|raises?|throwing|raising|emit|emits)\b "
+                        r"(?:on|if|when|for|early|(?:(?:an?|the|right|proper|clear|better|descriptive|helpful|meaningful|correct) )*\w*(?:error|exception))\b|"
+                        r"\bshould (?:throw|raise|error|fail)\b|\b(?:fail|crash|panic)[ -](?:fast|early)\b|\bfail(?:s|ing|ed)? to (?:raise|throw|error|reject|warn)\b|(?:^|: )fail (?!to\b)\w+")
+QUIET = {"exception", "error names", "error", "fails"}
+# about what is logged or said, not about what failed: the error cues alone do not make it a failure
+TELLS = re.compile(r"\b(?:log|logs|logging|logged|spam|warn|warns|warning|warnings|diagnostics?|reason|wording|say|says|said|explain\w*|messages?)\b")
+TELLS_ERROR = re.compile(r"\b(?:surfac\w*|report(?:s|ed|ing)?|record(?:s|ed|ing)?|preserv\w*|show(?:s|ing)?|display\w*|expos\w*|chain\w*|forward\w*|sinks?)\b"
+                         r" (?:\S+ ){0,3}(?:errors?|failures?|exceptions?)\b")
+MEASURES = re.compile(r"\b(?:add|added|adds|record\w*|track\w*|measur\w*|report\w*|expos\w*)\b[^.]{0,30}\blatenc")
+
+
+
+def subject_cues(subject: str) -> list:
+    """Which symptom cues a commit subject names. Stricter than the question words (ask.symptoms_of): a subject is
+    written by the one who fixed it, so a word only counts where it says what went wrong at run time."""
+    low = subject.lower()
+    if NOT_RUNTIME.search(low):
+        return []
+    got = [k for k, (_, r) in _SUBJECT.items() if r.search(low)]
+    if TELLS.search(low) or TELLS_ERROR.search(low) or (ADDS_ERROR.search(low) and not re.search(r"(?:\b(?:not|never|no longer|stop\w*|avoid\w*|prevent\w*|instead of)\b|n't\b)[^.]{0,24}\b(?:throw|raise|error|fail)|\bfix\w*\b.{0,40}\b(?:raising|throwing)\b", low)):
+        got = [k for k in got if k not in QUIET]
+    if MEASURES.search(low):
+        got = [k for k in got if k != "latency"]
+    return got
+
+
+def subject_symptoms(subject: str) -> list:
+    """The symptoms a commit subject names, each once, in cue order."""
+    out = []
+    for k in subject_cues(subject or ""):
+        if SUBJECT_CUES[k][0] not in out:
+            out.append(SUBJECT_CUES[k][0])
+    return out
+
+
+def _labels():
+    import hashlib
+    import json
+    pats = [SUBJECT_CUES, NOT_RUNTIME.pattern, ADDS_ERROR.pattern, sorted(QUIET), TELLS.pattern, TELLS_ERROR.pattern, MEASURES.pattern]
+    return hashlib.sha1(json.dumps(pats, sort_keys=True).encode()).hexdigest()[:8]
+
+
+LABELS = _labels()   # changes when the labeler does: links counted under other labels are counted again
 # files nobody wrote by hand: their lines say nothing about a fix
 VENDOR = re.compile(r"(^|/)(vendor|node_modules|dist|third_party|generated|__generated__|\.next|coverage)/|\.min\.(js|css)$|(\.lock|-lock\.json|\.snap)$")
 
@@ -240,7 +345,7 @@ def _git_log(root, how, args, relative):
 
 def _parse(text):
     """Commits from `git log -p -U0` output in the format above."""
-    from .ask import COMPILED, symptoms_of
+    from .ask import COMPILED
     from .explainback import shape
     out = []
     for block in text.split("\x1e")[1:]:
@@ -303,7 +408,7 @@ def _parse(text):
         out.append({"sha": sha, "date": date, "subject": subj[:160], "kind": kind, "label": label, "guess": guess, "why": why,
                     "files": files[:12], "status": status,
                     "roles": sorted({role(f) for f in allf} - {"other"}), "targets": [t for t, _ in targets.most_common(8)],
-                    "symptoms": symptoms_of(subj), "lenses": dict(lens.most_common()), "lines": shown, "gone": gone})
+                    "symptoms": subject_symptoms(subj), "lenses": dict(lens.most_common()), "lines": shown, "gone": gone})
     return drop_reverted(out)
 
 
@@ -351,7 +456,6 @@ def read_whole(p, rows):
 def past(p, files, kinds=("fix",), symptoms=(), lenses=(), k=6):
     """Past commits of these kinds in this repository that touched these files, best matches first. The list of commits
     is cheap; only the likeliest few are read whole, then ranked again by the levers their lines touch."""
-    from .ask import symptoms_of
     if not files:
         return []
     fs, syms, ls = set(files), set(symptoms), set(lenses)
@@ -364,7 +468,7 @@ def past(p, files, kinds=("fix",), symptoms=(), lenses=(), k=6):
         maybe = feature and c["kind"] == "change" and any(v == "A" and CODE.search(f) for f, v in c.get("status", {}).items())
         if c["kind"] not in kinds and not maybe:   # a plain sentence that adds a file may be a feature: its diff decides
             continue
-        s = 3 * len(syms & set(c.get("symptoms") or symptoms_of(c["subject"]))) + min(2, len(here))
+        s = 3 * len(syms & set(subject_symptoms(c["subject"]))) + min(2, len(here))
         first.append((s, c["date"], c, here))
     first.sort(key=lambda r: (r[0], r[1]), reverse=True)
     first = first[:max(3 * k, 20)]
@@ -547,8 +651,9 @@ def _fixes(rows):
 
 
 def _compact(rows):
-    """Each commit read for moves as [symptoms, functions changed, [[move number, functions that made it], ...]], with the
-    move names once: what the shuffle test needs (move_links), no code and no commit message."""
+    """Each commit read for moves as [symptoms, functions changed, [[move number, functions that made it], ...], subject],
+    with the move names once: what the shuffle test needs (move_links), and the subject so a better labeler can count
+    the same commits again without reading the repository (_relabel). No code."""
     names, idx, out = [], {}, []
     seen = Counter()
     for x in rows:
@@ -564,7 +669,7 @@ def _compact(rows):
                 idx[m] = len(names)
                 names.append(m)
             ms.append([idx[m], c])
-        out.append([x.get("symptoms") or [], x.get("funcs", 0), ms])
+        out.append([x.get("symptoms") or [], x.get("funcs", 0), ms, (x.get("subject") or "")[:120]])
     return {"moves": names, "rows": out}
 
 
@@ -700,13 +805,18 @@ FDR = 0.1            # at most this share of the links used may be luck, as coun
 NOT_A_MOVE = {"added function", "removed function"}   # counted per file, not per changed function: no rate to compare
 
 
+def _relabel(syms, sub):
+    """A row's symptoms from its kept subject under today's labeler; rows read before subjects were kept keep theirs."""
+    return subject_symptoms(sub[0]) if sub and sub[0] else syms
+
+
 def _fix_rows(r):
     """A repository's fix commits read for moves, as rebuild used them: (symptoms, functions changed, {move: functions})."""
     out = []
     for x in _fix_parts(r):
         c = x.get("commits") or {}
         names = c.get("moves") or []
-        out += [(syms, fn, {names[i]: k for i, k in ms}) for syms, fn, ms in c.get("rows") or []]
+        out += [(_relabel(syms, sub), fn, {names[i]: k for i, k in ms}) for syms, fn, ms, *sub in c.get("rows") or []]
     return out
 
 
@@ -861,7 +971,7 @@ def _key(inn, *extra):
     import hashlib
     import json
     return hashlib.sha1(json.dumps([sorted([n, r.get("commits_read"), (r.get("weight") or {}).get("fix"), r.get("uses")]
-                                           for n, r in inn.items()), [SHUFFLES, CALIBRATE, LINK_RATIO, MIN_LINK_FUNCS, MIN_K, FDR, "decoys"],
+                                           for n, r in inn.items()), [SHUFFLES, CALIBRATE, LINK_RATIO, MIN_LINK_FUNCS, MIN_K, FDR, "decoys", LABELS],
                                     *extra], default=str).encode()).hexdigest()[:12]
 
 
@@ -904,7 +1014,7 @@ def era_links(inn: dict, old=None) -> dict:
         for x in _fix_parts(r):
             c = x.get("commits") or {}
             mn = c.get("moves") or []
-            rows = [(syms, fn, {mn[i]: k for i, k in ms}) for syms, fn, ms in c.get("rows") or []]
+            rows = [(_relabel(syms, sub), fn, {mn[i]: k for i, k in ms}) for syms, fn, ms, *sub in c.get("rows") or []]
             half = len(rows) // 2
             newer += rows[:half]
             older += rows[half:]

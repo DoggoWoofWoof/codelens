@@ -411,6 +411,49 @@ class FixMovesTest(unittest.TestCase):
             both = general_moves(P(root), d, {"symptoms": ["slow"], "read": ["a.ts", "b.py"], "fixed": []})
             self.assertEqual([m["move"] for m in both], ["removed loop", "removed call len()"])  # dtype is nowhere
 
+    def test_a_subject_names_a_symptom_only_where_it_went_wrong_at_run_time(self):
+        from codelens.passes.history import subject_symptoms as sy
+        cases = {
+            "perf: avoid unnecessary clone": ["slow"],
+            "fix(fetch): hangs on a stream response": ["hangs"],
+            "fix: prevent infinite loop when HMRing a component": ["hangs"],
+            "promise never resolves when aborted": ["hangs"],
+            "rt: fix panic in task abort": ["fails"],
+            "fix: search filters were not working": ["fails"],
+            "BUG: Fix DatetimeIndex.snap() raising error when no argument passed": ["fails"],
+            "QUIC: Don't throw NullPointerException from close": ["fails"],
+            "fix(list): stop each row rendering twice": ["wrong"],
+            "Fix event-loop freeze in the tokenizer": ["hangs"],
+            # not about the program at run time, or an error it now gives on purpose
+            "Fix race in http2 test": [], "fix flaky test caused by a race": [], "docs: fix broken link": [],
+            "github: update stale bot to github actions": [], "mark wpt as failing": [],
+            "fix(1270): throw descriptive error when opts dispatcher passed instance methods": [],
+            "xds: Fail Serve() if called after Stop()": [], "transport: fix log spam from handshake errors": [],
+            "fix(settings): surface real save error in toast": [], "Settings: freeze the theme codes while editing": [],
+            "Add missing timeout to the stream function": ["hangs"], "Correctly encode result even if no timeout is used": [],
+            "stats: added client api latency metrics": [], "fix: break instead of return": [],
+        }
+        for subject, want in cases.items():
+            self.assertEqual(sy(subject), want, subject)
+
+    def test_benchmarks_and_examples_make_no_moves(self):
+        from codelens.passes.moves import SHOWCASE
+        for f in ["asv_bench/benchmarks/frame_methods.py", "crates/ruff_benchmark/src/lib.rs", "microbench/src/main/java/A.java",
+                  "codec/src/main/java/FooBenchmark.java", "benchmark/http.js", "examples/react/basic/src/index.tsx"]:
+            self.assertTrue(SHOWCASE.search(f), f)
+        for f in ["src/workbench/a.ts", "pandas/core/frame.py", "tokio/src/runtime/task.rs", "packages/svelte/src/index.js"]:
+            self.assertFalse(SHOWCASE.search(f), f)
+
+    def test_rows_keep_their_subject_and_are_counted_under_todays_labels(self):
+        from codelens.passes import history as h
+        c = h._compact([{"subject": "fix: request hangs on retry", "symptoms": ["wrong"], "funcs": 3, "moves": {"added timeout": 2}},
+                        {"subject": "fix: crash on empty body", "symptoms": [], "funcs": 2, "moves": {"added timeout": 1}}])
+        self.assertEqual([len(x) for x in c["rows"]], [4, 4])
+        r = {"fix": {"label": {"commits": c}}, "uses": {}}
+        self.assertEqual([x[0] for x in h._fix_rows(r)], [["hangs"], ["fails"]])
+        c["rows"] = [x[:3] for x in c["rows"]]   # read before subjects were kept: its own labels stand
+        self.assertEqual([x[0] for x in h._fix_rows(r)], [["wrong"], []])
+
     def test_a_move_every_fix_makes_is_no_link(self):
         from codelens.passes.history import rebuild
         h = {"repos": {k: moves_repo(k[0], timeout_in_fails=200) for k in ("a/x", "b/x", "c/x")}}

@@ -35,6 +35,9 @@ JS_FUNCS = ["(function_declaration name: (identifier) @n) @f",
             "(variable_declarator name: (identifier) @n value: (call_expression arguments: (arguments (arrow_function)))) @f",
             "(pair key: (property_identifier) @n value: (arrow_function)) @f"]
 
+# benchmarks and examples: a perf fix often adds a benchmark, whose new loops and calls are not what made the code faster
+SHOWCASE = re.compile(r"(?:^|/)(?:asv_bench|benchmarks?|benches|bench|microbench\w*|jmh|examples?|\w+[-_]bench(?:marks?)?)(?:/|$)|(?:^|/)bench(?:mark)?[-_][^/]*$|"
+                      r"[-_.]bench(?:marks?)?\.\w+$|Benchmarks?\.(?:java|kt|cs|scala)$")
 CALL = {"call", "call_expression", "method_invocation", "new_expression", "macro_invocation", "object_creation_expression"}
 TRY = {"try_statement", "try_expression"}
 CATCH = {"catch_clause", "except_clause"}
@@ -456,7 +459,7 @@ def of_commits(root, rows, prefix="", counted=False) -> dict:
     blobs = Blobs(root)
     try:
         for r in rows:
-            files = [f for f in r["status"] if f[f.rfind("."):].lower() in GRAMMARS and not is_test(f)]    # a test shows, it does not fix
+            files = [f for f in r["status"] if f[f.rfind("."):].lower() in GRAMMARS and not is_test(f) and not SHOWCASE.search(f)]   # a test shows, it does not fix
             if len(files) > MAX_FILES:                     # spread over the list, not its first files
                 step = len(files) / MAX_FILES
                 files = [files[int(i * step)] for i in range(MAX_FILES)]
