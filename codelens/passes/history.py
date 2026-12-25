@@ -653,7 +653,11 @@ def rebuild(h: dict):
     for part in ("sym_lens", "lens", "recipes", "feature_lens"):
         h[part] = _round(h[part])
     h["forms"] = forms
-    h["move_links"] = move_links(inn, h.get("move_links"))
+    if BATCH and "move_links" in h:            # a batch of repositories works the links out once, at its end (finish_batch)
+        h["move_links"] = {**h["move_links"], "~shuffled": {**h["move_links"].get("~shuffled", {}), "key": "stale"}}
+    else:
+        h["move_links"] = move_links(inn, h.get("move_links"))
+        h["era_links"] = era_links(inn, h.get("era_links"))
     keep = {m for s_, row in h["move_links"].items() if s_ != "~shuffled" for m, e in row.items() if e["ok"]}
     h["moves"] = fix_moves(inn, keep)
     h["sym_moves"] = {}
@@ -689,11 +693,11 @@ def _fix_counts(r):
     return mv, fn, sm, sf
 
 
-SHUFFLES = 40        # rounds of the shuffle test for each link
-MAX_NULL = 0.0       # a link that passes in any round with shuffled symptoms is not used
-MIN_LINK_MADE = 20   # functions, across repositories, that made the move in fixes for the symptom
-CALIBRATE = 5        # runs of the whole gate on data whose symptoms are shuffled, to count the links it passes by luck
-MAX_CHANCE = 1.0     # if the gate passes this many links by luck on average, it uses none
+SHUFFLES = 40        # rounds of the shuffle test: a link that passes its gate in any round with shuffled symptoms is not used
+CALIBRATE = 5        # runs of the whole test on data whose symptoms are shuffled, to count the links it passes by luck
+LADDER = ((2, 8), (2, 20), (3, 8), (3, 20), (2, 40), (3, 40), (4, 20), (5, 20))   # gates: (repositories for, functions that made it)
+ERA_LADDER = ((2, 8), (2, 15), (2, 30))   # within one repository: (both halves of its history, functions that made it)
+MAX_LUCK = 0.2       # the gate chosen is the one that uses the most links while luck alone passes at most this share of them
 NOT_A_MOVE = {"added function", "removed function"}   # counted per file, not per changed function: no rate to compare
 
 
@@ -716,21 +720,105 @@ def _by_symptom(rows):
     return sm, sf
 
 
-def move_links(inn: dict, old=None) -> dict:
-    """symptom -> move -> whether fixes for that symptom made the move more often than the other fixes did, counted over
-    the functions they changed. A link is used (ok) only when all of these hold:
-      it held in at least two repositories and in more than it failed, made by at least MIN_LINK_MADE functions;
-      with each repository's symptoms shuffled among its own fixes, it passed in none of SHUFFLES rounds;
-      and the whole gate, run CALIBRATE times on data whose symptoms are shuffled (where there is nothing to find),
-      passes fewer than MAX_CHANCE links on average. Thousands of pairs are tested, so a looser gate passes links by luck:
-      on nine repositories it passed 14 on shuffled data for 16 on the real one.
-    '~shuffled' holds the counts. Kept from `old` while the repositories it was worked out from are unchanged."""
+def _passes(e, gate):
+    return e["up"] >= gate[0] and e["up"] > e["down"] and e["lift"] > 1 and e["k"] >= gate[1]
+
+
+def _units(rows):
+    mv, fn = Counter(), 0
+    for _, f, ms in rows:
+        mv.update(ms)
+        fn += f
+    return mv, fn, rows
+
+
+def _calibrated(groups, gates):
+    """The shuffle test for links voted on within each group of units (one group of every repository; or, per repository,
+    its older and newer half). For each gate: the links that pass it with the real symptoms and in none of SHUFFLES rounds
+    with each unit's symptoms shuffled among its own fixes; and, over CALIBRATE runs on data whose symptoms are shuffled
+    (where there is nothing to find), how many it passes by luck. Returns (votes per group, used per gate, hits per gate,
+    the ladder [repos, funcs, used, by luck], the gate chosen or None)."""
+    import random
+    rnd = random.Random(0)
+
+    def shuffled(labels):
+        out = []
+        for g in labels:
+            gg = []
+            for unit in g:
+                unit = list(unit)
+                rnd.shuffle(unit)
+                gg.append(unit)
+            out.append(gg)
+        return out
+
+    floor = (min(g[0] for g in gates), min(g[1] for g in gates))
+    allowed = []             # a move fixes made fewer times than the loosest gate asks, in all, can pass no gate in any round
+    for units in groups:
+        total = Counter()
+        for mv, _, _ in units:
+            total.update(mv)
+        allowed.append({m for m, v in total.items() if v >= floor[1] and m not in NOT_A_MOVE})
+
+    def votes(labels):
+        out = []
+        for units, ls, ok in zip(groups, labels, allowed):
+            got = []
+            for (mv, fn, rows), l in zip(units, ls):
+                sm, sf = _by_symptom([(l[i], f, {m: k for m, k in ms.items() if m in ok}) for i, (_, f, ms) in enumerate(rows)])
+                got.append(({m: k for m, k in mv.items() if m in ok}, fn, sm, sf))
+            out.append(_links(got))
+        return out
+
+
+    def links(v):            # only links that could pass the loosest gate: most fail it, and are looked at once
+        return [(gi, s_, m, e) for gi, lk in enumerate(v) for s_, row in lk.items() for m, e in row.items() if _passes(e, floor)]
+
+    def gate(labels):
+        out = votes(labels)
+        hits = {g: Counter() for g in gates}
+        for _ in range(SHUFFLES):
+            for gi, s_, m, e in links(votes(shuffled(labels))):
+                for g in gates:
+                    if _passes(e, g):
+                        hits[g][(gi, s_, m)] += 1
+        real = links(out)
+        used = {g: {(gi, s_, m) for gi, s_, m, e in real if _passes(e, g) and not hits[g][(gi, s_, m)]} for g in gates}
+        return out, used, hits
+
+    real = [[[syms for syms, _, _ in rows] for _, _, rows in units] for units in groups]
+    out, used, hits = gate(real)
+    luck = {g: [len(gate(shuffled(real))[1][g]) for _ in range(CALIBRATE)] for g in gates} if CALIBRATE else {g: [] for g in gates}
+    table = [[*g, len(used[g]), round(sum(luck[g]) / max(1, len(luck[g])), 2)] for g in gates]
+    fine = [t for t in table if t[2] and t[3] <= MAX_LUCK * t[2]]
+    best = max(fine, key=lambda t: (t[2], -t[3])) if fine else None
+    return out, used, hits, table, best
+
+
+def _summary(key, table, best, why_none):
+    return {"key": key, "rounds": SHUFFLES, "runs": CALIBRATE, "ladder": table,
+            "gate": best[:2] if best else None, "used": best[2] if best else 0, "chance": best[3] if best else None,
+            "share": round(best[3] / best[2], 2) if best else None,
+            "why": "" if best else why_none}
+
+
+def _key(inn, *extra):
     import hashlib
     import json
-    import random
-    key = hashlib.sha1(json.dumps([sorted([n, r.get("commits_read"), (r.get("weight") or {}).get("fix"), r.get("uses")]
-                                          for n, r in inn.items()), [SHUFFLES, MAX_NULL, MIN_LINK_MADE, MIN_MOVE_REPOS,
-                                                                     CALIBRATE, MAX_CHANCE, LINK_RATIO]], default=str).encode()).hexdigest()[:12]
+    return hashlib.sha1(json.dumps([sorted([n, r.get("commits_read"), (r.get("weight") or {}).get("fix"), r.get("uses")]
+                                           for n, r in inn.items()), [SHUFFLES, CALIBRATE, MAX_LUCK, LINK_RATIO, MIN_LINK_FUNCS],
+                                    *extra], default=str).encode()).hexdigest()[:12]
+
+
+def move_links(inn: dict, old=None) -> dict:
+    """symptom -> move -> whether fixes for that symptom made the move more often than the other fixes did, counted over
+    the functions they changed, in at least two repositories and in more than not. Thousands of pairs are tested, so the
+    gate (how many repositories, how many functions) is chosen by measuring luck: each gate of LADDER is run on the real
+    data and on data whose symptoms are shuffled; the one that uses the most links while luck alone would pass at most
+    MAX_LUCK of them is chosen, and with none, no link is used. A used link also passed its gate in none of SHUFFLES rounds
+    with each repository's symptoms shuffled among its own fixes. '~shuffled' holds the ladder. Links that held in fewer
+    than two repositories are not kept. Kept from `old` while the repositories are unchanged."""
+    key = _key(inn, LADDER)
     if old and (old.get("~shuffled") or {}).get("key") == key:
         return old
     per = []
@@ -738,65 +826,64 @@ def move_links(inn: dict, old=None) -> dict:
         rows = _fix_rows(r)
         if not rows and _fix_counts(r)[1]:
             return {"~shuffled": {"key": key, "used": 0, "why": "a repository was read by an older version: read it again"}}
-        mv, fn = Counter(), 0
-        for _, f, ms in rows:
-            mv.update(ms)
-            fn += f
-        per.append((mv, fn, rows))
-    rnd = random.Random(0)
+        per.append(_units(rows))
+    out, used, hits, table, best = _calibrated([per], LADDER)
+    g = tuple(best[:2]) if best else max(LADDER)
+    links = {}
+    for s_, row in out[0].items():
+        for m, e in row.items():
+            if e["up"] < 2:
+                continue
+            e["null"] = round(hits[g][(0, s_, m)] / SHUFFLES, 3)
+            e["ok"] = bool(best) and (0, s_, m) in used[g]
+            links.setdefault(s_, {})[m] = e
+    links["~shuffled"] = _summary(key, table, best, f"no gate kept luck under {int(MAX_LUCK * 100)}% of the links it passed")
+    return links
 
-    def shuffled(labels):
-        out = []
-        for l in labels:
-            l = list(l)
-            rnd.shuffle(l)
-            out.append(l)
-        return out
 
-    def votes(labels):
-        got = []
-        for (mv, fn, rows), l in zip(per, labels):
-            sm, sf = _by_symptom([(l[i], f, ms) for i, (_, f, ms) in enumerate(rows)])
-            got.append((mv, fn, sm, sf))
-        return _links(got)
-
-    def gate(labels):
-        out = votes(labels)
-        passed = Counter()
-        for _ in range(SHUFFLES):
-            passed.update((s_, m) for s_, row in votes(shuffled(labels)).items() for m, e in row.items() if e["ok"])
-        for s_, row in out.items():
-            for m, e in row.items():
-                e["null"] = round(passed[(s_, m)] / SHUFFLES, 3)
-                e["ok"] = bool(e["ok"] and e["null"] <= MAX_NULL)
-        return out
-
-    real = [[syms for syms, _, _ in rows] for _, _, rows in per]
-    out = gate(real)
-    used = sum(e["ok"] for row in out.values() for e in row.values())
-    luck = [sum(e["ok"] for row in gate(shuffled(real)).values() for e in row.values()) for _ in range(CALIBRATE)]
-    chance = round(sum(luck) / max(1, len(luck)), 2)
-    why = ""
-    if chance >= MAX_CHANCE:
-        why = f"with symptoms shuffled the gate still passed {chance} links on average: none used"
-        for row in out.values():
-            for e in row.values():
-                e["ok"] = False
-    out = {s_: kept for s_, row in out.items()               # kept for --review: links that held in two repositories
-           if (kept := {m: e for m, e in row.items() if e["up"] >= MIN_MOVE_REPOS})}
-    out["~shuffled"] = {"key": key, "rounds": SHUFFLES, "runs": CALIBRATE, "chance": chance, "luck": luck,
-                        "used": 0 if why else used, "why": why}
-    return out
+def era_links(inn: dict, old=None) -> dict:
+    """repository -> symptom -> move: links that hold within one repository over time. Its fixes, newest first, are cut
+    into a newer and an older half; a link is used for that repository when both halves voted for it (its fixes for the
+    symptom made the move more often than its other fixes), with the gate chosen by luck as in move_links, over every
+    repository at once. Only used links are kept, for pages on that repository. '~shuffled' holds the ladder."""
+    key = _key(inn, ERA_LADDER, "eras")
+    if old and (old.get("~shuffled") or {}).get("key") == key:
+        return old
+    names, groups = [], []
+    for name, r in inn.items():
+        newer, older = [], []
+        for x in _fix_parts(r):
+            c = x.get("commits") or {}
+            mn = c.get("moves") or []
+            rows = [(syms, fn, {mn[i]: k for i, k in ms}) for syms, fn, ms in c.get("rows") or []]
+            half = len(rows) // 2
+            newer += rows[:half]
+            older += rows[half:]
+        if len(newer) >= 20 and len(older) >= 20:
+            names.append(name)
+            groups.append([_units(older), _units(newer)])
+    if not groups:
+        return {"~shuffled": {"key": key, "used": 0, "why": "no repository has 20 fixes read in each half of its history"}}
+    out, used, hits, table, best = _calibrated(groups, ERA_LADDER)
+    links = {}
+    if best:
+        g = tuple(best[:2])
+        for gi, s_, m in used[g]:
+            links.setdefault(names[gi], {}).setdefault(s_, {})[m] = {**out[gi][s_][m], "ok": True, "null": 0.0}
+    links["~shuffled"] = {**_summary(key, table, best, f"no gate kept luck under {int(MAX_LUCK * 100)}% of the links it passed"),
+                          "repos": len(groups)}
+    return links
 
 
 def _links(per) -> dict:
     """The vote of move_links on (moves, functions, moves by symptom, functions by symptom) per repository."""
     votes = defaultdict(lambda: {"up": 0, "down": 0, "k": 0, "n": 0, "rk": 0, "rn": 0})
     for mv, fn, sm, sf in per:
+        common = {m for m, v in mv.items() if v >= 3 and m not in NOT_A_MOVE}
         for s_, n_s in sf.items():
             if s_ in NO_LINK or n_s < MIN_LINK_FUNCS or fn - n_s < MIN_LINK_FUNCS:
                 continue
-            for m in set(sm.get(s_) or {}) | {m for m, v in mv.items() if v >= 3}:
+            for m in common.union(sm.get(s_) or ()):
                 if m in NOT_A_MOVE:
                     continue
                 k_s = (sm.get(s_) or {}).get(m, 0)
@@ -814,7 +901,7 @@ def _links(per) -> dict:
             continue
         lift = round(((e["k"] + .5) / (e["n"] + 1)) / ((e["rk"] + .5) / (e["rn"] + 1)), 2)
         out.setdefault(s_, {})[m] = {"up": e["up"], "down": e["down"], "k": e["k"], "n": e["n"], "lift": lift,
-                                     "ok": bool(e["up"] >= MIN_MOVE_REPOS and e["up"] > e["down"] and lift > 1 and e["k"] >= MIN_LINK_MADE)}
+                                     "ok": bool(e["up"] >= MIN_MOVE_REPOS and e["up"] > e["down"] and lift > 1 and e["k"] >= LADDER[0][1])}
     return out
 
 
@@ -970,6 +1057,9 @@ def review(d: dict) -> dict:
             "links": sorted(({"for": s_, "move": m, **e} for s_, row in (h.get("move_links") or {}).items() if s_ != "~shuffled"
                              for m, e in row.items()), key=lambda x: (not x["ok"], -x["up"], -x["lift"]))[:40],
             "shuffled": (h.get("move_links") or {}).get("~shuffled") or {},
+            "eras": {"shuffled": (h.get("era_links") or {}).get("~shuffled") or {},
+                     "links": {repo: sorted(f"{s_} -> {m}" for s_, row in lk.items() for m in row)
+                               for repo, lk in sorted((h.get("era_links") or {}).items()) if repo != "~shuffled"}},
             "moves": {m: e for m, e in (h.get("moves") or {}).items() if not m.startswith(("added call", "removed call", "added option",
                                                                                             "removed option"))}}
 
@@ -1025,6 +1115,22 @@ def partial(root) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return bool(r and r.returncode == 0 and r.stdout.strip())
+
+
+BATCH = False    # while true, rebuild keeps the old move links: their shuffle test runs once, when a batch is done
+
+
+def finish_batch():
+    """Work the move links out for the memory as it now stands (after a batch of repositories was read with BATCH on)."""
+    global BATCH
+    from .explainback import LOCK, load, save
+    BATCH = False
+    with LOCK:
+        d = load()
+        h = d.get("history") or {}
+        if h.get("repos"):
+            rebuild(h)
+            save(d)
 
 
 def learn(folders, n=3000, dry=False, say=None):
@@ -1160,19 +1266,28 @@ def specific(form: str) -> bool:
     return any(w in KEEP_NAMES for w in kept) or len(set(w for w in kept if w in KEYWORDS)) >= 2
 
 
-def moves_for(d: dict, symptoms, k=6) -> list:
+def moves_for(d: dict, symptoms, k=6, repo=None) -> list:
     """The moves past fixes for these symptoms made more often than other fixes, in at least two repositories and in more
-    than not (move_links), strongest first. Each: move, symptom, repositories for and against, functions that made it
-    and that changed, how many times as often as other fixes."""
-    links = (d.get("history") or {}).get("move_links") or {}
+    than not (move_links), strongest first; then, for `repo`, the ones its own fixes made in both halves of its history
+    (era_links, scope 'repo'). Each: move, symptom, repositories for and against, functions that made it and that
+    changed, how many times as often as other fixes."""
+    h = d.get("history") or {}
+    links, own = h.get("move_links") or {}, (h.get("era_links") or {}).get(repo or "") or {}
     out, seen = [], set()
     rows = [(s_, m, e) for s_ in symptoms or [] for m, e in (links.get(s_) or {}).items() if e.get("ok")]
     for s_, m, e in sorted(rows, key=lambda x: (-x[2]["up"], -x[2]["lift"])):
         if m in seen:
             continue
         seen.add(m)
-        out.append({"move": m, "for": s_, "repos": e["up"], "of": e["up"] + e["down"], "made": e["k"], "funcs": e["n"], "lift": e["lift"]})
-    return out[:k]
+        out.append({"move": m, "for": s_, "scope": "all", "repos": e["up"], "of": e["up"] + e["down"], "made": e["k"], "funcs": e["n"],
+                    "lift": e["lift"]})
+    out = out[:k]
+    mine = [(s_, m, e) for s_ in symptoms or [] for m, e in (own.get(s_) or {}).items() if e.get("ok")]
+    for s_, m, e in sorted(mine, key=lambda x: -x[2]["lift"])[:k]:
+        if m not in seen:
+            seen.add(m)
+            out.append({"move": m, "for": s_, "scope": "repo", "repos": 2, "of": 2, "made": e["k"], "funcs": e["n"], "lift": e["lift"]})
+    return out
 
 
 def removed_by(d: dict, lens: str, text: str) -> int:

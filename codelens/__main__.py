@@ -62,7 +62,8 @@ def learn(argv):
     """codelens learn: read repositories' commit history, check it, and keep what passes in your memory file (counts and
     line forms only)."""
     from .passes.explainback import load
-    from .passes.history import decide, learn as read_folders, learn_repos, line, review
+    from .passes import history
+    from .passes.history import decide, finish_batch, learn as read_folders, learn_repos, line, review
     a = argparse.ArgumentParser(prog="codelens learn", description="Read what past fixes and features did, from git history, into "
                                 "~/.codelens/learned.json, after checking it. Only counts and line forms are kept; no code and no "
                                 "commit messages.")
@@ -95,15 +96,20 @@ def learn(argv):
             shutil.copy(home() / "learned.json", tmp)
         os.environ["CODELENS_HOME"] = tmp
     try:
+        history.BATCH = len(args.folders) + len(args.repo or []) > 1
         if args.folders:
             read_folders(args.folders, args.commits, say=lambda row: say(f"{row['repo']}: {line(row)}"))
         if args.repo:
             learn_repos(args.repo, args.commits, args.again, say=say)
+        if history.BATCH:
+            say("Testing the move links against shuffled symptoms…")
+            finish_batch()
         show_review(review(load()), repos=args.dry)
     except RuntimeError as e:
         print(e)
         return 1
     finally:
+        history.BATCH = False
         if tmp:
             os.environ.pop("CODELENS_HOME", None)
             if real is not None:
@@ -137,15 +143,34 @@ def show_review(rv, repos=True):
             print(f"  {s:8} {'used' if e['ok'] else 'not used':8} {e['gain']:+.2f} bits a lever, held in {e['won']} of {e['won'] + e['lost']} "
                   f"repositories; top 3 levers covered {e['top3']:.0%} (no symptom: {e['base3']:.0%}), {e['n']} levers tested")
     links = rv.get("links") or []
+
+    def ladder(sh, what):
+        rows = "; ".join(f"{u} {what} and {k} functions: {n} passed, {c} by luck" for u, k, n, c in sh.get("ladder") or [])
+        return f"Gates tried, each on the real data and on data with shuffled symptoms ({sh.get('runs', 0)} runs): {rows}."
+
     if links:
         sh = rv.get("shuffled") or {}
+        g = sh.get("gate")
         print(f"Moves (what a fix changed in the code's structure, per changed function): {sh.get('used', 0)} symptom links used. "
-              "Used: fixes for the symptom made the move more often than other fixes in at least two repositories and in more than not, "
-              f"and it passed in none of {sh.get('rounds', 0)} rounds with symptoms shuffled. The same gate on data with shuffled symptoms, "
-              f"where there is nothing to find, passed {sh.get('chance', 0)} links on average ({sh.get('luck')})." + (f" {sh['why']}." if sh.get("why") else ""))
+              "Used: fixes for the symptom made the move more often than other fixes in more repositories than not, "
+              + (f"at least {g[0]} repositories and {g[1]} functions (the gate that used the most links while luck alone passed "
+                 f"{sh.get('chance')} of them, {sh.get('share', 0):.0%}), and it passed in none of {sh.get('rounds', 0)} rounds with symptoms "
+                 "shuffled." if g else f"but {sh.get('why') or 'no gate was chosen'}."))
+        print("  " + ladder(sh, "repositories"))
         for x in links:
             print(f"  {'used' if x['ok'] else 'not used':8} {x['for']:6} -> {x['move']}: {x['k']} of {x['n']} functions, {x['lift']}x as often "
                   f"as other fixes; for in {x['up']}, against in {x['down']} repositories; passed {x.get('null', 0):.0%} of shuffles")
+    era = rv.get("eras") or {}
+    esh = era.get("shuffled") or {}
+    if esh:
+        g = esh.get("gate")
+        print(f"Moves within one repository: {esh.get('used', 0)} links used, of {esh.get('repos', 0)} repositories with 20 fixes read in each half "
+              "of their history. Used: the repository's fixes for the symptom made the move more often than its other fixes in both its "
+              + (f"older and newer half, by at least {g[1]} functions (luck alone passed {esh.get('chance')}, {esh.get('share', 0):.0%})."
+                 if g else f"older and newer half, but {esh.get('why') or 'no gate was chosen'}."))
+        print("  " + ladder(esh, "halves"))
+        for repo, ls in (era.get("links") or {}).items():
+            print(f"  {repo}: " + "; ".join(ls[:12]) + (f"; and {len(ls) - 12} more" if len(ls) > 12 else ""))
     mv = rv.get("moves") or {}
     if mv:
         print("Fixes against other commits, per changed function (information only: being a fix is not a shape):")

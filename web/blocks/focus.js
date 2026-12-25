@@ -144,12 +144,19 @@ export class FocusView {
       "Which of these could cause what you were asked about, and how would you prove it?");
     const mv = a.moves || [], general = new Set(mv.map(m => m.move));
     // moves: what fixes did to the code's structure, learned across repositories (passes/moves.py, history.fix_moves)
+    const across = mv.filter(m => m.scope !== "repo"), own = mv.filter(m => m.scope === "repo");
+    const syms = list => [...new Set(list.map(m => m.for))].join(" and ");
+    const move = m => h("li", h("b", m.move),
+      h("span.soft.small", ` fixes for ${m.for}: ${m.made} of ${plural(m.funcs, "function")}, ${m.lift}× as often as other fixes` +
+        (m.scope === "repo" ? " here, in both halves of this repository's history" : `; held in ${m.repos} of ${plural(m.of, "repository", "repositories")}`) +
+        (m.here ? `; ${m.here} of the past fixes below made it` : "")),
+      m.sites.length ? h("ul.small", m.sites.map(x => h("li", this.at(x.path, x.line), " ", h("code.small", x.text)))) : null);
     if (mv.length) step("What fixes do", [
-      h("p", `What past fixes for ${[...new Set(mv.map(m => m.for))].join(" and ")} did to the code, more often than other fixes, in at least two of the ${plural(a.learned.repos, "repository", "repositories")} you have read.` +
+      across.length ? [h("p", `What past fixes for ${syms(across)} did to the code, more often than other fixes, in at least two of the ${plural(a.learned.repos, "repository", "repositories")} you have read.` +
         " Counted over the functions they changed. Under each, the places here where it could be made:"),
-      h("ul.f-routes", mv.map(m => h("li", h("b", m.move),
-        h("span.soft.small", ` fixes for ${m.for}: ${m.made} of ${plural(m.funcs, "function")}, ${m.lift}× as often as other fixes; held in ${m.repos} of ${plural(m.of, "repository", "repositories")}` + (m.here ? `; ${m.here} of the past fixes below made it` : "")),
-        m.sites.length ? h("ul.small", m.sites.map(x => h("li", this.at(x.path, x.line), " ", h("code.small", x.text)))) : null)))],
+        h("ul.f-routes", across.map(move))] : null,
+      own.length ? [h("p", `What this repository's own fixes for ${syms(own)} did, more often than its other fixes, in both the older and the newer half of its history:`),
+        h("ul.f-routes", own.map(move))] : null],
       "Which of these moves would fix what you were asked about, and where would you make it?");
     const commit = c => h("li", h("span.soft.small", `${c.date} ${c.sha.slice(0, 8)} `), c.subject,
       c.targets && c.targets.length ? h("div.small.soft", "Targeted: ", c.targets.slice(0, 4).map((t, j) => [j ? ", " : "", h("code", t.split("::")[1]), ` in ${t.split("::")[0].split("/").pop()}`])) : null,

@@ -420,9 +420,9 @@ def general_moves(p, d, o) -> list:
     """The moves fixes make in every repository learned (history.moves_for), each with the places in the files asked about
     where it could be made, and how many of this repository's own past fixes shown made it. Generic moves come with no
     places: they are what to look for, not where."""
-    from .history import moves_for
+    from .history import moves_for, slug_of
     from .moves import GRAMMARS, sites
-    out = moves_for(d, o["symptoms"])
+    out = moves_for(d, o["symptoms"], repo=p.once("history:slug", lambda: slug_of(p.root)))
     if not out:
         return []
     want = [m["move"] for m in out]

@@ -281,6 +281,20 @@ class ChecksTest(unittest.TestCase):
 
 
 class MovesTest(unittest.TestCase):
+    def test_families_read_the_same_across_languages(self):
+        from codelens.passes.moves import of_files
+        ts = of_files(b"async function f(us){ const o=[]; for (const u of us){ o.push(await get(u)) } return o.filter(x => ids.includes(x.id)) }",
+                      b"async function f(us){ const s = new Set(ids); return (await Promise.all(us.map(u => get(u, { timeout: 5000 })))).filter(x => s.has(x.id)) }", ".ts")
+        py = of_files(b"def f(us):\n    return [get(u) for u in us]\n",
+                      b"async def f(us):\n    return await asyncio.wait_for(asyncio.gather(*[get(u) for u in us]), 10)\n", ".py")
+        go = of_files(b"func f(us []string) { for _, u := range us { get(u) } }",
+                      b"func f(us []string) { for _, u := range us { go get(u) }; mu.Lock(); defer mu.Unlock() }", ".go")
+        for got in (ts, py, go):
+            self.assertIn("added concurrency", got)
+        self.assertTrue({"added a time limit", "replaced a list search with a lookup", "added a lookup table"} <= ts)
+        self.assertIn("added a time limit", py)
+        self.assertTrue({"added a lock", "added a finally, with or defer"} <= go)
+
     def test_python(self):
         from codelens.passes.moves import of_files
         a = b"def load():\n    try:\n        return get(u)\n    except Exception:\n        pass\n\ndef keep():\n    return 1\n"
@@ -334,7 +348,7 @@ class FixMovesTest(unittest.TestCase):
         self.assertEqual((link["up"], link["down"], link["k"], link["n"]), (3, 0, 600, 2400))
         self.assertEqual(link["null"], 0)                              # with symptoms shuffled it never passes
         sh = many["move_links"]["~shuffled"]
-        self.assertEqual((sh["rounds"], sh["runs"], sh["chance"], sh["used"]), (40, 5, 0, 2))   # and the gate passes nothing by luck
+        self.assertEqual((sh["rounds"], sh["runs"], sh["gate"], sh["chance"], sh["used"]), (40, 5, [2, 8], 0, 2))   # luck passes none
         again = many["move_links"]
         rebuild(many)
         self.assertIs(many["move_links"], again)                       # unchanged repositories: the test is not run again
@@ -350,6 +364,28 @@ class FixMovesTest(unittest.TestCase):
         rebuild(few)                                                  # 3 fixes a repository: too few functions to vote
         link = ((few["move_links"].get("hangs") or {}).get("added option timeout to get()") or {})
         self.assertFalse(link.get("ok", False))
+
+    def test_a_link_within_one_repository_holds_in_both_halves(self):
+        from codelens.passes.history import moves_for, rebuild
+
+        def repo(name, newer_only=False, n=60):          # newest first: the first half of the rows is the newer half
+            rows = []
+            for i in range(n):
+                t = not newer_only or i < n // 2
+                rows += [row(f"{name}h{i}", "fix", "fix", "fix", ["timeout"], ["hangs"], moves=["added option timeout to get()"] if t else ["added await"]),
+                         row(f"{name}f{i}", "fix", "fix", "fix", ["loading"], ["fails"], moves=["added guard"]),
+                         row(f"{name}o{i}", "refine", "refine", "change", moves=["added guard"])]
+            return rep(name, rows)
+        h = {"repos": {"a/x": repo("a"), "b/x": repo("b", newer_only=True)}}
+        rebuild(h)
+        self.assertIn("added option timeout to get()", h["era_links"]["a/x"]["hangs"])       # in both halves of a/x
+        self.assertNotIn("b/x", h["era_links"])                                               # only lately in b/x: not yet a habit
+        self.assertEqual(h["era_links"]["~shuffled"]["repos"], 2)
+        got = moves_for({"history": h}, ["hangs"], repo="a/x")      # it held across repositories too: shown once, as that
+        self.assertEqual([(x["move"], x["scope"]) for x in got], [("added option timeout to get()", "all")])
+        own = {"history": {"era_links": h["era_links"]}}             # held only within a/x: shown for a/x alone
+        self.assertEqual([(x["move"], x["scope"]) for x in moves_for(own, ["hangs"], repo="a/x")], [("added option timeout to get()", "repo")])
+        self.assertEqual(moves_for(own, ["hangs"], repo="b/x"), [])
 
     def test_a_move_every_fix_makes_is_no_link(self):
         from codelens.passes.history import rebuild

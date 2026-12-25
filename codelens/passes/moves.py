@@ -55,6 +55,66 @@ MAX_OPTS = 8          # an object with more keys is data (a style sheet, a table
 MAX_FILES = 40              # code files parsed per commit, chosen across the whole list: a sweep still teaches, once
 MAX_BYTES = 300_000         # a bigger file is generated or data (a bundle, a model, a fixture): what changed in it is no fix
 
+
+# Families: the same move written with different names in different languages and libraries. A call or an option counts
+# towards a family by its name (case ignored), by its whole callee (`Promise.all`, `HashMap::new`) or by a node type; the
+# moves then read "added caching", "added a time limit", whatever the library. A family needs no name to be learned twice.
+FAMILY_WORDS = {
+    "cache": "caching", "concurrent": "concurrency", "timeout": "a time limit", "retry": "a retry", "limit": "a size limit",
+    "lock": "a lock", "cancel": "cancelling", "defer": "debouncing or deferring", "cleanup": "a finally, with or defer",
+    "lookup": "a lookup table", "convert": "a type conversion", "normalize": "text normalising", "sort": "sorting",
+    "dedupe": "de-duplicating", "check": "a type check", "log": "logging",
+}
+FAMILY_NAMES = {     # a call's last name, lower case
+    "cache": {"lru_cache", "alru_cache", "cache", "cached", "memoize", "memoizeone", "memo", "usememo", "cached_property",
+              "lrucache", "ttlcache", "createselector", "unstable_cache", "cache_page"},
+    "concurrent": {"gather", "create_task", "ensure_future", "taskgroup", "threadpoolexecutor", "processpoolexecutor", "join_all",
+                   "try_join_all", "spawn", "allof", "supplyasync", "runasync", "waitgroup", "as_completed", "map_async",
+                   "imap_unordered", "starmap", "allsettled"},
+    "timeout": {"wait_for", "withtimeout", "withdeadline", "timeout", "timeout_at", "promisetimeout"},
+    "retry": {"retry", "withretry", "retrying", "asyncretrying", "retry_call", "pretry", "asyncretry", "backoff"},
+    "limit": {"chunksof", "chunk", "chunked", "batched", "islice", "paginate"},
+    "lock": {"lock", "rlock", "mutex", "rwmutex", "semaphore", "boundedsemaphore", "acquire", "asynclock", "withlock", "rwlock"},
+    "cancel": {"abortcontroller", "abort", "cancel", "withcancel", "cancellationtokensource", "throwifaborted"},
+    "defer": {"debounce", "throttle", "usedebounce", "usethrottle", "requestanimationframe", "requestidlecallback",
+              "runafterinteractions", "starttransition", "usedeferredvalue", "usetransition"},
+    "normalize": {"trim", "strip", "lower", "upper", "tolowercase", "touppercase", "normalize", "casefold", "lstrip", "rstrip",
+                  "trimstart", "trimend", "to_lowercase", "to_uppercase", "tolower", "toupper", "trimspace", "tolocalelowercase"},
+    "sort": {"sort", "sorted", "sortby", "orderby", "order_by", "sort_by", "sort_by_key", "sort_unstable", "tosorted", "slicestable"},
+    "dedupe": {"uniq", "uniqby", "uniqwith", "unique", "dedupe", "dedup", "distinct", "drop_duplicates"},
+    "check": {"isfinite", "isnan", "isinstance", "isarray", "isinteger", "issafeinteger", "hasownproperty", "hasown", "callable"},
+    "convert": {"tostring", "to_string", "atoi", "parseint", "parsefloat", "itoa", "formatint", "valueof", "bigint"},
+}
+FAMILY_BARE = {      # only when called bare, not as a method: `set(x)` is a set, `cache.set(k, v)` is not
+    "lookup": {"Map", "Set", "WeakMap", "WeakSet", "set", "dict", "frozenset", "defaultdict", "Counter", "OrderedDict",
+               "HashMap", "HashSet", "TreeMap", "LinkedHashMap", "ConcurrentHashMap", "collections.defaultdict",
+               "collections.Counter"},
+    "convert": {"Number", "String", "Boolean", "int", "float", "str", "bool", "Decimal"},
+}
+FAMILY_CALLEE = [    # the whole callee, spaces and type arguments taken out
+    ("concurrent", re.compile(r"^Promise\.(all|allSettled|any|race)$")),
+    ("lookup", re.compile(r"(^|::)(HashMap|HashSet|BTreeMap|BTreeSet)::(new|with_capacity|from)$")),
+    ("sort", re.compile(r"^sort\.(Slice|SliceStable|Sort|Strings|Ints)$")),
+    ("log", re.compile(r"^(console|logger|logging|log|LOG|_log|_logger|self\.log(ger)?|this\.log(ger)?|Log|Logger|slog|tracing)"
+                       r"\.(log|warn|warning|error|exception|info|debug|critical|trace)$")),
+]
+FAMILY_NODES = {"go_statement": "concurrent", "finally_clause": "cleanup", "defer_statement": "cleanup", "with_statement": "cleanup",
+                "try_with_resources_statement": "cleanup", "synchronized_statement": "lock"}
+FAMILY_OPTS = {      # an option's name, lower case, underscores taken out
+    "timeout": {"timeout", "timeouts", "timeoutms", "timeoutseconds", "connecttimeout", "readtimeout", "requesttimeout", "deadline",
+                "timelimit", "maxtime"},
+    "retry": {"retry", "retries", "maxretries", "retrycount", "retrydelay", "backoff", "attempts", "maxattempts"},
+    "limit": {"limit", "pagesize", "perpage", "batchsize", "maxresults", "chunksize", "maxitems", "take", "top"},
+    "cache": {"cache", "cachetime", "staletime", "gctime", "ttl", "maxage", "cachecontrol", "revalidate"},
+    "cancel": {"signal", "canceltoken", "cancellationtoken"},
+}
+FAMILY_OF_NAME = {}
+for _f, _ns in FAMILY_NAMES.items():
+    for _n in _ns:
+        FAMILY_OF_NAME.setdefault(_n, []).append(_f)
+FAMILY_OF_OPT = {k: f for f, ks in FAMILY_OPTS.items() for k in ks}
+SEARCHES = {"includes", "indexOf", "lastIndexOf", "findIndex", "find", "contains", "index"}   # a scan of a list
+
 _lang, _query = {}, {}
 
 
@@ -125,6 +185,29 @@ def _name(call, src):
     return w[-1] if w else ""
 
 
+def _callee(call, src):
+    """The whole name a call is made by, `asyncio.gather` or `Promise.all`, with spaces and type arguments taken out."""
+    fn = (call.child_by_field_name("function") or call.child_by_field_name("constructor") or call.child_by_field_name("macro")
+          or call.child_by_field_name("type"))
+    if fn is None:                                                        # java: object.name(...)
+        nm, ob = call.child_by_field_name("name"), call.child_by_field_name("object")
+        t = (_text(ob, src, 80) + "." if ob is not None else "") + (_text(nm, src, 60) if nm is not None else "")
+    else:
+        t = _text(fn, src, 120)
+    return re.sub(r"\s+", "", re.sub(r"<[^<>]*>", "", t))
+
+
+def _families(name, callee):
+    out = list(FAMILY_OF_NAME.get(name.lower(), ()))
+    out += [f for f, names in FAMILY_BARE.items() if callee in names]
+    out += [f for f, pat in FAMILY_CALLEE if pat.search(callee)]
+    return set(out)
+
+
+def _opt_family(key):
+    return FAMILY_OF_OPT.get(key.lower().replace("_", "").replace("-", ""))
+
+
 def facts(node, src, skip) -> Counter:
     """What a stretch of code does, as counts of plain facts: the calls it makes, the options it passes them, its try and
     catch blocks (and the empty ones), its guards, null checks, awaits, loops and the calls inside them, numbers passed
@@ -143,6 +226,10 @@ def facts(node, src, skip) -> Counter:
                 c[f"call {name}"] += 1
                 if in_loop:
                     c[f"inloop {name}"] += 1
+                for f in _families(name, _callee(n, src)):
+                    c[f"fam {f}"] += 1
+                if name in SEARCHES:
+                    c["search"] += 1
             args = n.child_by_field_name("arguments")
             if args is not None:
                 pos = 0
@@ -152,6 +239,8 @@ def facts(node, src, skip) -> Counter:
                         if k is not None and KEY.match(_text(k, src)):
                             key = _text(k, src)
                             c[f"opt {key}"] += 1
+                            if _opt_family(key):
+                                c[f"fam {_opt_family(key)}"] += 1
                             c[f"optc {name}.{key}"] += 1
                             if v is not None and v.type in NUMBER:
                                 c[f"optval {key}={_text(v, src, 30)}"] += 1
@@ -162,12 +251,16 @@ def facts(node, src, skip) -> Counter:
                                 key = _text(k, src, 60).strip("'\"") if k is not None else ""
                                 if KEY.match(key):
                                     c[f"opt {key}"] += 1
+                                    if _opt_family(key):
+                                        c[f"fam {_opt_family(key)}"] += 1
                                     c[f"optc {name}.{key}"] += 1
                                     if v is not None and v.type in NUMBER:
                                         c[f"optval {key}={_text(v, src, 30)}"] += 1
                             elif p.type == "shorthand_property_identifier" and KEY.match(_text(p, src, 60)):
                                 key = _text(p, src, 60)
                                 c[f"opt {key}"] += 1
+                                if _opt_family(key):
+                                    c[f"fam {_opt_family(key)}"] += 1
                                 c[f"optc {name}.{key}"] += 1
                     elif a.type in NUMBER:
                         c[f"num {name}#{pos}={_text(a, src, 30)}"] += 1
@@ -206,6 +299,10 @@ def facts(node, src, skip) -> Counter:
             op = n.child_by_field_name("operator")
             if op is not None and _text(op, src, 4) == "??":
                 c["null-check"] += 1
+        elif t == "unary_expression" and _text(n, src, 7) == "typeof ":
+            c["fam check"] += 1
+        elif t in FAMILY_NODES:
+            c[f"fam {FAMILY_NODES[t]}"] += 1
         for k in n.children:
             if k.is_named:
                 stack.append((k, loop_here))
@@ -235,7 +332,9 @@ def diff(before: Counter, after: Counter) -> set:
     up, down = after - before, before - after
     for k in up:
         kind, _, rest = k.partition(" ")
-        if kind == "opt":
+        if kind == "fam" and rest in FAMILY_WORDS:
+            m.add("made work cancellable" if rest == "cancel" else f"added {FAMILY_WORDS[rest]}")
+        elif kind == "opt":
             m.add(f"added option {rest}")
         elif kind == "optc":
             m.add(f"added option {rest.split('.', 1)[-1]} to {rest.split('.', 1)[0]}()")
@@ -247,7 +346,9 @@ def diff(before: Counter, after: Counter) -> set:
             m.add("added an empty catch")
     for k in down:
         kind, _, rest = k.partition(" ")
-        if kind == "opt":
+        if kind == "fam" and rest in FAMILY_WORDS:
+            m.add(f"removed {FAMILY_WORDS[rest]}")
+        elif kind == "opt":
             m.add(f"removed option {rest}")
         elif kind == "call":
             m.add(f"removed call {rest}()")
@@ -257,6 +358,8 @@ def diff(before: Counter, after: Counter) -> set:
             m.add("gave an empty catch a body" if down.get("catch", 0) < down[k] else "removed an empty catch")
         elif kind == "inloop" and down.get(f"call {rest}", 0) < down[k]:
             m.add("moved a call out of a loop")
+    if up.get("fam lookup") and down.get("search"):
+        m.add("replaced a list search with a lookup")
     vb, va = _values(before, "optval"), _values(after, "optval")
     for key in vb.keys() & va.keys():
         if vb[key] != va[key]:
