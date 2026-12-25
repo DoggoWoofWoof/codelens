@@ -346,9 +346,9 @@ class FixMovesTest(unittest.TestCase):
         link = many["move_links"]["hangs"]["added option timeout to get()"]
         self.assertTrue(link["ok"])
         self.assertEqual((link["up"], link["down"], link["k"], link["n"]), (3, 0, 600, 2400))
-        self.assertEqual(link["null"], 0)                              # with symptoms shuffled it never passes
+        self.assertGreater(link["zc"], 3)                              # far above its spread with symptoms shuffled
         sh = many["move_links"]["~shuffled"]
-        self.assertEqual((sh["rounds"], sh["runs"], sh["gate"], sh["chance"], sh["used"]), (40, 5, [2, 8], 0, 2))   # luck passes none
+        self.assertEqual((sh["rounds"], sh["runs"], sh["chance"], sh["used"]), (40, 10, 0, 2))   # and luck passes none
         again = many["move_links"]
         rebuild(many)
         self.assertIs(many["move_links"], again)                       # unchanged repositories: the test is not run again
@@ -379,7 +379,8 @@ class FixMovesTest(unittest.TestCase):
         h = {"repos": {"a/x": repo("a"), "b/x": repo("b", newer_only=True)}}
         rebuild(h)
         self.assertIn("added option timeout to get()", h["era_links"]["a/x"]["hangs"])       # in both halves of a/x
-        self.assertNotIn("b/x", h["era_links"])                                               # only lately in b/x: not yet a habit
+        self.assertNotIn("hangs", h["era_links"].get("b/x", {}))                              # only lately in b/x: not yet a habit
+        self.assertIn("added guard", h["era_links"]["b/x"]["fails"])                         # its guard for fails held in both halves
         self.assertEqual(h["era_links"]["~shuffled"]["repos"], 2)
         got = moves_for({"history": h}, ["hangs"], repo="a/x")      # it held across repositories too: shown once, as that
         self.assertEqual([(x["move"], x["scope"]) for x in got], [("added option timeout to get()", "all")])

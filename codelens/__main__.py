@@ -144,31 +144,25 @@ def show_review(rv, repos=True):
                   f"repositories; top 3 levers covered {e['top3']:.0%} (no symptom: {e['base3']:.0%}), {e['n']} levers tested")
     links = rv.get("links") or []
 
-    def ladder(sh, what):
-        rows = "; ".join(f"{u} {what} and {k} functions: {n} passed, {c} by luck" for u, k, n, c in sh.get("ladder") or [])
-        return f"Gates tried, each on the real data and on data with shuffled symptoms ({sh.get('runs', 0)} runs): {rows}."
+    def luck(sh):
+        return (f"on {sh.get('runs', 0)} runs with symptoms shuffled, where there is nothing to find, the same test passed "
+                f"{sh.get('chance')} on average ({sh.get('luck')}): about {sh.get('share') or 0:.0%} of those used may be luck")
 
     if links:
         sh = rv.get("shuffled") or {}
-        g = sh.get("gate")
-        print(f"Moves (what a fix changed in the code's structure, per changed function): {sh.get('used', 0)} symptom links used. "
-              "Used: fixes for the symptom made the move more often than other fixes in more repositories than not, "
-              + (f"at least {g[0]} repositories and {g[1]} functions (the gate that used the most links while luck alone passed "
-                 f"{sh.get('chance')} of them, {sh.get('share', 0):.0%}), and it passed in none of {sh.get('rounds', 0)} rounds with symptoms "
-                 "shuffled." if g else f"but {sh.get('why') or 'no gate was chosen'}."))
-        print("  " + ladder(sh, "repositories"))
+        print(f"Moves (what a fix changed in the code's structure, per changed function): {sh.get('used', 0)} symptom links used of "
+              f"{sh.get('tested', 0)} tested. Each repository's z counts once; a link's score is set against its spread over "
+              f"{sh.get('rounds', 0)} rounds with symptoms shuffled; the cut keeps luck under {int((sh.get('fdr') or 0) * 100)}%: "
+              + (luck(sh) + "." if sh.get("used") else f"{sh.get('why')}."))
         for x in links:
             print(f"  {'used' if x['ok'] else 'not used':8} {x['for']:6} -> {x['move']}: {x['k']} of {x['n']} functions, {x['lift']}x as often "
-                  f"as other fixes; for in {x['up']}, against in {x['down']} repositories; passed {x.get('null', 0):.0%} of shuffles")
+                  f"as other fixes; for in {x['up']}, against in {x['down']} of {x.get('of', 0)} repositories; score {x.get('zc')}")
     era = rv.get("eras") or {}
     esh = era.get("shuffled") or {}
     if esh:
-        g = esh.get("gate")
-        print(f"Moves within one repository: {esh.get('used', 0)} links used, of {esh.get('repos', 0)} repositories with 20 fixes read in each half "
-              "of their history. Used: the repository's fixes for the symptom made the move more often than its other fixes in both its "
-              + (f"older and newer half, by at least {g[1]} functions (luck alone passed {esh.get('chance')}, {esh.get('share', 0):.0%})."
-                 if g else f"older and newer half, but {esh.get('why') or 'no gate was chosen'}."))
-        print("  " + ladder(esh, "halves"))
+        print(f"Moves within one repository: {esh.get('used', 0)} links used of {esh.get('tested', 0)} tested, in {esh.get('repos', 0)} repositories "
+              "with 20 fixes read in each half of their history. Used: the repository's fixes for the symptom made the move more often "
+              "than its other fixes in both its older and newer half, tested the same way: " + (luck(esh) + "." if esh.get("used") else f"{esh.get('why')}."))
         for repo, ls in (era.get("links") or {}).items():
             print(f"  {repo}: " + "; ".join(ls[:12]) + (f"; and {len(ls) - 12} more" if len(ls) > 12 else ""))
     mv = rv.get("moves") or {}
