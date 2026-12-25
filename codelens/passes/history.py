@@ -27,7 +27,7 @@ FIX = re.compile(r"\b(fix|fixe[sd]|bug|hotfix|regress|crash|hang|stuck|freez|mem
                  r"speed(?:s|ing)? up|faster|perf|latenc|stale|broken|fail|wrong|incorrect|cheaper|(?:cut|reduce|lower|trim|save)s? (?:\w+ ){0,2}(?:cost|token|spend))\w*", re.I)
 CODE = re.compile(r"\.(py|ts|tsx|js|jsx|mjs|go|rs|java|kt|rb|php|cs)$")
 COMMENT = ("//", "#", "*", "/*", "<!--", '"""', "'''")
-MAX_FILES = 25                       # a fix that touches more is a sweep or a merge of many things: it teaches little
+MAX_FILES = 25                       # the pure-Python reader only (no git program): a bigger commit is left out there
 MAX_LINES = 400
 
 
@@ -217,7 +217,7 @@ def names(root, n=3000, paths=None, relative=True):
             k, _, f = ln.partition("\t")
             if f and k[:1] in "AMDT" and not VENDOR.search(f):
                 st[f] = k[:1]
-        if not st or len(st) > MAX_FILES:
+        if not st:
             continue
         why = noise_of(author, subj)
         out.append({"sha": sha, "date": date, "subject": subj[:160], "kind": "noise" if why else kind_of(subj), "why": why,
@@ -246,7 +246,7 @@ def _parse(text):
     for block in text.split("\x1e")[1:]:
         head, _, body = block.partition("\n")
         sha, date, author, subj = (head.split("\x1f") + ["", "", "", ""])[:4]
-        allf, files, lens, shown, targets, path, seen = [], [], Counter(), [], Counter(), None, 0
+        allf, files, lens, shown, targets, path, status = [], [], Counter(), [], Counter(), None, {}
         plus = minus = born = 0
         took, put = {}, set()                      # forms of lever lines taken out, and of lines put in
         for ln in body.split("\n"):
@@ -260,8 +260,12 @@ def _parse(text):
                 path = p_ if p_ and CODE.search(p_) else None
                 if path:
                     files.append(path)
+                    status[path] = "M"
                 continue
             if path is None:
+                continue
+            if ln.startswith(("new file mode", "deleted file mode", "rename from ")):     # how the file changed: A, D or R:old path
+                status[path] = "A" if ln[0] == "n" else "D" if ln[0] == "d" else "R:" + ln[12:]
                 continue
             if ln.startswith("@@"):
                 ctx = ln.split("@@", 2)[-1]
@@ -271,15 +275,12 @@ def _parse(text):
                 continue
             if not ln or ln[0] not in "+-" or ln.startswith(("+++", "---")):
                 continue
-            seen += 1
             if ln[0] == "+":
                 plus += 1
                 if TARGET.match(ln[1:].strip()):
                     born += 1
             else:
                 minus += 1
-            if seen > MAX_LINES:
-                continue
             text = ln[1:].strip()
             if not text or len(text) > 300 or text.startswith(COMMENT):    # a comment says, it does not do
                 continue
@@ -294,13 +295,13 @@ def _parse(text):
                     put.add(f)
                 if len(shown) < 30:              # more than are shown: the page picks the ones in the files it is about
                     shown.append({"path": path, "sign": ln[0], "text": text[:180], "lens": hit[0]})
-        if not allf or len(allf) > MAX_FILES:
+        if not allf:                       # every commit counts once, however many files: a big one is not left out
             continue
         label, guess, why = label_of(subj), guess_of(subj, (born, plus, minus)), noise_of(author, subj)
         kind = "noise" if why else label or guess
         gone = [f"{l}|{f}" for f, l in took.items() if f not in put][:20]     # changed, not just edited (timeout=10 -> 30 keeps its form)
         out.append({"sha": sha, "date": date, "subject": subj[:160], "kind": kind, "label": label, "guess": guess, "why": why,
-                    "files": files[:12],
+                    "files": files[:12], "status": status,
                     "roles": sorted({role(f) for f in allf} - {"other"}), "targets": [t for t, _ in targets.most_common(8)],
                     "symptoms": symptoms_of(subj), "lenses": dict(lens.most_common()), "lines": shown, "gone": gone})
     return drop_reverted(out)
@@ -377,6 +378,16 @@ def past(p, files, kinds=("fix",), symptoms=(), lenses=(), k=6):
         if s >= 2 or feature:
             rows.append((s, w["date"], w, here))
     rows.sort(key=lambda r: (r[0], r[1]), reverse=True)
+    top = [c for _, _, c, _ in rows[:k]]
+    want = [c for c in top if "moves" not in c and c.get("status")]
+    if want:                                       # what each shown commit changed in the code's structure (moves.py)
+        try:
+            from .moves import of_commits
+            got = of_commits(p.root, want, _prefix(p.root))
+            for c in want:
+                c["moves"] = sorted(got.get(c["sha"], ()))
+        except Exception:
+            pass
     return [_about(c, here) for _, _, c, here in rows[:k]]
 
 
@@ -462,6 +473,37 @@ def overlap(a, b, k=SKETCH) -> float:
     return sum(x in both for x in union) / len(union)
 
 
+KEEP_MOVES = 300      # moves kept per repository and kind of commit
+
+
+def _prefix(root) -> str:
+    """Where root sits inside its repository ('' at the top): paths read with --relative need it back to read files."""
+    git = shutil.which("git")
+    if not git:
+        return ""
+    try:
+        return subprocess.run([git, "-C", str(root), "rev-parse", "--show-prefix"], capture_output=True,
+                              timeout=30).stdout.decode("utf-8", "replace").strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def attach_moves(root, rows, relative=True):
+    """Each fix's moves (moves.py: what it changed in the code's structure), and those of as many other commits, an even
+    sample, to compare against. In place: rows read get `moves`."""
+    from .moves import of_commits
+    prefix = _prefix(root) if relative else ""
+    fx = [x for x in rows if x["kind"] == "fix" and x.get("status")]
+    ot = sorted((x for x in rows if x["kind"] in ("feature", "refine", "change") and x.get("status")),
+                key=lambda x: x["sha"])[:max(len(fx), 50)]          # commit ids are random: sorted by id is a fair sample
+    got = of_commits(root, fx + ot, prefix, counted=True)
+    for x in fx + ot:
+        if x["sha"] in got:
+            m, n = got[x["sha"]]
+            x["moves"], x["funcs"] = dict(m), n    # how many of the functions it changed made each move; how many changed
+    return rows
+
+
 def summarize(every):
     """One repository's commits as counts, kept apart by where each commit's kind came from: its own label (fix:,
     feat:), or a guess from its words and diff. The two are only merged after the guesses are checked (rebuild)."""
@@ -481,7 +523,9 @@ def summarize(every):
         out["feature"][src] = _feats([x for x in rows if x["kind"] == "feature" and pick(x)])
     fix_forms = set(out["fix"]["label"]["forms"]) | set(out["fix"]["guess"]["forms"])
     other = [x for x in rows if x["kind"] != "fix"]
-    out["other"] = {"n": len(other), "forms": dict(Counter(f for x in other for f in set(x.get("gone") or ()) if f in fix_forms))}
+    mv, funcs, _, _, read = _moves_of(other)
+    out["other"] = {"n": len(other), "forms": dict(Counter(f for x in other for f in set(x.get("gone") or ()) if f in fix_forms)),
+                    "parsed": read, "funcs": funcs, "moves": dict(mv.most_common(KEEP_MOVES))}
     return out
 
 
@@ -495,8 +539,48 @@ def _fixes(rows):
         for f in set(x.get("gone") or ()):
             if specific(f):
                 forms[f] += 1
+    mv, funcs, symv, symf, read = _moves_of(rows)
     return {"n": len(rows), "sym_lens": {s: dict(v) for s, v in sym.items()}, "lens": dict(lens),
-            "forms": dict(forms.most_common(KEEP_FORMS))}
+            "forms": dict(forms.most_common(KEEP_FORMS)), "parsed": read, "funcs": funcs, "moves": dict(mv.most_common(KEEP_MOVES)),
+            "sym_funcs": dict(symf), "sym_moves": {s: dict(v.most_common(KEEP_MOVES)) for s, v in symv.items()},
+            "commits": _compact(rows)}
+
+
+def _compact(rows):
+    """Each commit read for moves as [symptoms, functions changed, [[move number, functions that made it], ...]], with the
+    move names once: what the shuffle test needs (move_links), no code and no commit message."""
+    names, idx, out = [], {}, []
+    seen = Counter()
+    for x in rows:
+        seen.update(x.get("moves") or {})
+    for x in rows:
+        if "moves" not in x:
+            continue
+        ms = []
+        for m, c in x["moves"].items():
+            if seen[m] < 2 or m in NOT_A_MOVE:  # made by one function in the whole repository: it can vote in no test
+                continue
+            if m not in idx:
+                idx[m] = len(names)
+                names.append(m)
+            ms.append([idx[m], c])
+        out.append([x.get("symptoms") or [], x.get("funcs", 0), ms])
+    return {"moves": names, "rows": out}
+
+
+def _moves_of(rows):
+    """Moves summed over the functions commits changed: (moves, functions changed, the same per symptom, commits read)."""
+    mv, funcs, symv, symf, read = Counter(), 0, defaultdict(Counter), Counter(), 0
+    for x in rows:
+        if "moves" not in x:
+            continue
+        read += 1
+        mv.update(x["moves"])
+        funcs += x.get("funcs", 0)
+        for s in x.get("symptoms") or ["fix"]:
+            symv[s].update(x["moves"])
+            symf[s] += x.get("funcs", 0)
+    return mv, funcs, symv, symf, read
 
 
 def _feats(rows):
@@ -569,8 +653,199 @@ def rebuild(h: dict):
     for part in ("sym_lens", "lens", "recipes", "feature_lens"):
         h[part] = _round(h[part])
     h["forms"] = forms
-    h["validation"] = held_out(h, inn)
+    h["move_links"] = move_links(inn, h.get("move_links"))
+    keep = {m for s_, row in h["move_links"].items() if s_ != "~shuffled" for m, e in row.items() if e["ok"]}
+    h["moves"] = fix_moves(inn, keep)
+    h["sym_moves"] = {}
+    for r in inn.values():
+        for x in _fix_parts(r):
+            _add(h["sym_moves"], {s: {m: v for m, v in row.items() if m in keep} for s, row in (x.get("sym_moves") or {}).items()},
+                 r["weight"]["fix"])
+    h["sym_moves"] = _round(h["sym_moves"])
+    h["validation"] = {**held_out(h, inn), "moves": held_out(h, inn, "sym_moves", keep)["symptoms"] if keep else {}}
     return h
+
+
+def _fix_parts(r):
+    """A repository's fix counts as rebuild used them: labelled, and guessed when labels confirmed the guesses."""
+    return [r["fix"]["label"]] + ([r["fix"]["guess"]] if (r.get("uses") or {}).get("fix", [False])[0] else [])
+
+
+MIN_MOVE_REPOS = 2    # repositories where a symptom's fixes made a move more often than other fixes, before the link is used
+MIN_LINK_FUNCS = 15   # functions a symptom's fixes changed in one repository, before it can vote on a link
+LINK_RATIO = 1.3      # how much more often, to vote for it
+NO_LINK = {"fix", "add"}  # a fix with no symptom word, and "add" (features have their own page section)
+
+
+def _fix_counts(r):
+    """A repository's fixes as rebuild used them, summed: (moves, functions changed, moves by symptom, functions by symptom)."""
+    mv, fn, sm, sf = Counter(), 0, defaultdict(Counter), Counter()
+    for x in _fix_parts(r):
+        mv.update(x.get("moves") or {})
+        fn += x.get("funcs", 0)
+        for s_, row in (x.get("sym_moves") or {}).items():
+            sm[s_].update(row)
+        sf.update(x.get("sym_funcs") or {})
+    return mv, fn, sm, sf
+
+
+SHUFFLES = 40        # rounds of the shuffle test for each link
+MAX_NULL = 0.0       # a link that passes in any round with shuffled symptoms is not used
+MIN_LINK_MADE = 20   # functions, across repositories, that made the move in fixes for the symptom
+CALIBRATE = 5        # runs of the whole gate on data whose symptoms are shuffled, to count the links it passes by luck
+MAX_CHANCE = 1.0     # if the gate passes this many links by luck on average, it uses none
+NOT_A_MOVE = {"added function", "removed function"}   # counted per file, not per changed function: no rate to compare
+
+
+def _fix_rows(r):
+    """A repository's fix commits read for moves, as rebuild used them: (symptoms, functions changed, {move: functions})."""
+    out = []
+    for x in _fix_parts(r):
+        c = x.get("commits") or {}
+        names = c.get("moves") or []
+        out += [(syms, fn, {names[i]: k for i, k in ms}) for syms, fn, ms in c.get("rows") or []]
+    return out
+
+
+def _by_symptom(rows):
+    sm, sf = defaultdict(Counter), Counter()
+    for syms, fn, ms in rows:
+        for s_ in syms or ["fix"]:
+            sm[s_].update(ms)
+            sf[s_] += fn
+    return sm, sf
+
+
+def move_links(inn: dict, old=None) -> dict:
+    """symptom -> move -> whether fixes for that symptom made the move more often than the other fixes did, counted over
+    the functions they changed. A link is used (ok) only when all of these hold:
+      it held in at least two repositories and in more than it failed, made by at least MIN_LINK_MADE functions;
+      with each repository's symptoms shuffled among its own fixes, it passed in none of SHUFFLES rounds;
+      and the whole gate, run CALIBRATE times on data whose symptoms are shuffled (where there is nothing to find),
+      passes fewer than MAX_CHANCE links on average. Thousands of pairs are tested, so a looser gate passes links by luck:
+      on nine repositories it passed 14 on shuffled data for 16 on the real one.
+    '~shuffled' holds the counts. Kept from `old` while the repositories it was worked out from are unchanged."""
+    import hashlib
+    import json
+    import random
+    key = hashlib.sha1(json.dumps([sorted([n, r.get("commits_read"), (r.get("weight") or {}).get("fix"), r.get("uses")]
+                                          for n, r in inn.items()), [SHUFFLES, MAX_NULL, MIN_LINK_MADE, MIN_MOVE_REPOS,
+                                                                     CALIBRATE, MAX_CHANCE, LINK_RATIO]], default=str).encode()).hexdigest()[:12]
+    if old and (old.get("~shuffled") or {}).get("key") == key:
+        return old
+    per = []
+    for r in inn.values():
+        rows = _fix_rows(r)
+        if not rows and _fix_counts(r)[1]:
+            return {"~shuffled": {"key": key, "used": 0, "why": "a repository was read by an older version: read it again"}}
+        mv, fn = Counter(), 0
+        for _, f, ms in rows:
+            mv.update(ms)
+            fn += f
+        per.append((mv, fn, rows))
+    rnd = random.Random(0)
+
+    def shuffled(labels):
+        out = []
+        for l in labels:
+            l = list(l)
+            rnd.shuffle(l)
+            out.append(l)
+        return out
+
+    def votes(labels):
+        got = []
+        for (mv, fn, rows), l in zip(per, labels):
+            sm, sf = _by_symptom([(l[i], f, ms) for i, (_, f, ms) in enumerate(rows)])
+            got.append((mv, fn, sm, sf))
+        return _links(got)
+
+    def gate(labels):
+        out = votes(labels)
+        passed = Counter()
+        for _ in range(SHUFFLES):
+            passed.update((s_, m) for s_, row in votes(shuffled(labels)).items() for m, e in row.items() if e["ok"])
+        for s_, row in out.items():
+            for m, e in row.items():
+                e["null"] = round(passed[(s_, m)] / SHUFFLES, 3)
+                e["ok"] = bool(e["ok"] and e["null"] <= MAX_NULL)
+        return out
+
+    real = [[syms for syms, _, _ in rows] for _, _, rows in per]
+    out = gate(real)
+    used = sum(e["ok"] for row in out.values() for e in row.values())
+    luck = [sum(e["ok"] for row in gate(shuffled(real)).values() for e in row.values()) for _ in range(CALIBRATE)]
+    chance = round(sum(luck) / max(1, len(luck)), 2)
+    why = ""
+    if chance >= MAX_CHANCE:
+        why = f"with symptoms shuffled the gate still passed {chance} links on average: none used"
+        for row in out.values():
+            for e in row.values():
+                e["ok"] = False
+    out = {s_: kept for s_, row in out.items()               # kept for --review: links that held in two repositories
+           if (kept := {m: e for m, e in row.items() if e["up"] >= MIN_MOVE_REPOS})}
+    out["~shuffled"] = {"key": key, "rounds": SHUFFLES, "runs": CALIBRATE, "chance": chance, "luck": luck,
+                        "used": 0 if why else used, "why": why}
+    return out
+
+
+def _links(per) -> dict:
+    """The vote of move_links on (moves, functions, moves by symptom, functions by symptom) per repository."""
+    votes = defaultdict(lambda: {"up": 0, "down": 0, "k": 0, "n": 0, "rk": 0, "rn": 0})
+    for mv, fn, sm, sf in per:
+        for s_, n_s in sf.items():
+            if s_ in NO_LINK or n_s < MIN_LINK_FUNCS or fn - n_s < MIN_LINK_FUNCS:
+                continue
+            for m in set(sm.get(s_) or {}) | {m for m, v in mv.items() if v >= 3}:
+                if m in NOT_A_MOVE:
+                    continue
+                k_s = (sm.get(s_) or {}).get(m, 0)
+                rk, rn = max(0, mv.get(m, 0) - k_s), fn - n_s               # the other fixes: every fix but this symptom's
+                e = votes[(s_, m)]
+                e["k"], e["n"], e["rk"], e["rn"] = e["k"] + k_s, e["n"] + n_s, e["rk"] + rk, e["rn"] + rn
+                a, b = (k_s + .5) / (n_s + 1), (rk + .5) / (rn + 1)
+                if k_s >= 2 and a > LINK_RATIO * b:
+                    e["up"] += 1
+                elif rk >= 3 and a * LINK_RATIO < b:
+                    e["down"] += 1
+    out = {}
+    for (s_, m), e in votes.items():
+        if e["k"] < 2 or (e["up"] == 0 and e["down"] == 0):
+            continue
+        lift = round(((e["k"] + .5) / (e["n"] + 1)) / ((e["rk"] + .5) / (e["rn"] + 1)), 2)
+        out.setdefault(s_, {})[m] = {"up": e["up"], "down": e["down"], "k": e["k"], "n": e["n"], "lift": lift,
+                                     "ok": bool(e["up"] >= MIN_MOVE_REPOS and e["up"] > e["down"] and lift > 1 and e["k"] >= MIN_LINK_MADE)}
+    return out
+
+
+def fix_moves(inn: dict, keep=()) -> dict:
+    """For each move, how often fixes made it against how often other commits did, per changed function, and in how
+    many repositories fixes made it more often. Kept: moves in a used link, and those fixes made in two repositories.
+    Information only: by itself, being a fix is no shape (fixes and features add guards and null checks alike)."""
+    out, tf, to = {}, 0, 0
+    for r in inn.values():
+        mv, pf, _, _ = _fix_counts(r)
+        po = (r.get("other") or {}).get("funcs", 0)
+        if pf < MIN_LINK_FUNCS or po < MIN_LINK_FUNCS:     # too few read on one side to compare
+            continue
+        tf, to = tf + pf, to + po
+        cf = mv
+        co = (r.get("other") or {}).get("moves") or {}
+        for m in set(cf) | set(co):
+            a, b = cf.get(m, 0), co.get(m, 0)
+            e = out.setdefault(m, {"fix": 0, "other": 0, "repos": 0, "won": 0, "lost": 0})
+            e["fix"] += a
+            e["other"] += b
+            e["repos"] += a > 0
+            if a + b >= 3:                         # enough in this repository to say which side makes it more
+                e["won" if (a + .5) / (pf + 1) > (b + .5) / (po + 1) else "lost"] += 1
+    keep = set(keep)
+    for m in [m for m, e in out.items() if m not in keep and (e["fix"] < 2 or e["repos"] < 2)]:
+        del out[m]
+    for e in out.values():
+        e["lift"] = round(((e["fix"] + 1) / (tf + 2)) / ((e["other"] + 1) / (to + 2)), 2) if tf and to else 1.0
+        e["ok"] = bool(e["won"] >= MIN_MOVE_REPOS and e["won"] > e["lost"] and e["lift"] > 1)
+    return out
 
 
 def _round(d):
@@ -580,26 +855,30 @@ def _round(d):
 def _used(r, part):
     """A repository's counts of one part, as rebuild used them (labelled, and guessed when trusted), unweighted."""
     out = {}
-    kind = "fix" if part == "sym_lens" else "feature"
+    kind = "fix" if part in ("sym_lens", "sym_moves") else "feature"
     srcs = ["label"] + (["guess"] if (r.get("uses") or {}).get(kind, [False])[0] else [])
     for s in srcs:
-        _add(out, r[kind][s][part])
+        _add(out, r[kind][s].get(part) or {})
     return out
 
 
-def held_out(h: dict, inn: dict) -> dict:
+def held_out(h: dict, inn: dict, part="sym_lens", keep=None) -> dict:
     """Test the levers learned per symptom on repositories they were not learned from: for each repository, take its
     counts out of the memory, then ask whether knowing the symptom predicts the kinds of line its fixes changed better
     than not knowing it (bits gained per lever touched, smoothed). A symptom whose gain does not hold up across
     repositories is not used to order a question page's levers (prior returns 1 for it)."""
     import math
-    pool = h.get("sym_lens") or {}
-    levers = sorted({l for row in pool.values() for l in row} | {l for r in inn.values() for row in _used(r, "sym_lens").values() for l in row})
+    pool = h.get(part) or {}
+
+    def used(r):
+        u = _used(r, part)
+        return {s: {l: v for l, v in row.items() if keep is None or l in keep} for s, row in u.items()}
+    levers = sorted({l for row in pool.values() for l in row} | {l for r in inn.values() for row in used(r).values() for l in row})
     k = max(1, len(levers))
     out, fits = {}, {}
     for name, r in inn.items():
-        mine_ = _used(r, "sym_lens")
-        if not mine_:
+        mine_ = used(r)
+        if not any(mine_.values()):
             continue
         w = (r.get("weight") or {}).get("fix", 0)
         rest = {s: {l: v - w * mine_.get(s, {}).get(l, 0) for l, v in row.items()} for s, row in pool.items()}
@@ -630,7 +909,8 @@ def held_out(h: dict, inn: dict) -> dict:
             n_r += n
         if n_r:
             fits[name] = round(gain_r / n_r, 3)
-            r["fit"] = fits[name]
+            if part == "sym_lens":
+                r["fit"] = fits[name]
     for s, e in out.items():
         e["ok"] = bool(e["n"] >= MIN_HELD and e["gain"] > 0 and e["won"] >= 2 and e["won"] > e["lost"])
         e["gain"] = round(e["gain"] / e["n"], 3) if e["n"] else 0
@@ -653,6 +933,10 @@ def learn_dir(root, name, n=3000, relative=True, extra=None, dry=False):
             return None
         every = [{**x, "kind": "fix", "label": None, "guess": "fix", "roles": sorted({role(f) for f in x["files"]}),
                   "targets": [], "gone": []} for x in mine(Repo(Folder(Path(root), git)), min(n, 600))]
+    try:
+        attach_moves(root, every, relative)
+    except Exception:                             # a parser fault costs this repository its moves, never its other counts
+        pass
     rep = summarize(every)
     with LOCK:
         d = load()
@@ -682,7 +966,12 @@ def review(d: dict) -> dict:
     h = d.get("history") or {}
     return {"repos": {k: {x: r.get(x) for x in ("status", "why", "kinds", "noise", "uses", "weight", "fit", "commits_read")}
                       for k, r in sorted((h.get("repos") or {}).items())},
-            "guesses": h.get("guesses") or {}, "validation": h.get("validation") or {}}
+            "guesses": h.get("guesses") or {}, "validation": h.get("validation") or {},
+            "links": sorted(({"for": s_, "move": m, **e} for s_, row in (h.get("move_links") or {}).items() if s_ != "~shuffled"
+                             for m, e in row.items()), key=lambda x: (not x["ok"], -x["up"], -x["lift"]))[:40],
+            "shuffled": (h.get("move_links") or {}).get("~shuffled") or {},
+            "moves": {m: e for m, e in (h.get("moves") or {}).items() if not m.startswith(("added call", "removed call", "added option",
+                                                                                            "removed option"))}}
 
 
 def decide(names, status):
@@ -869,6 +1158,21 @@ def specific(form: str) -> bool:
     words = re.findall(r"[A-Za-z_]\w*", form.split("|", 1)[-1])
     kept = [w for w in words if w != "x"]
     return any(w in KEEP_NAMES for w in kept) or len(set(w for w in kept if w in KEYWORDS)) >= 2
+
+
+def moves_for(d: dict, symptoms, k=6) -> list:
+    """The moves past fixes for these symptoms made more often than other fixes, in at least two repositories and in more
+    than not (move_links), strongest first. Each: move, symptom, repositories for and against, functions that made it
+    and that changed, how many times as often as other fixes."""
+    links = (d.get("history") or {}).get("move_links") or {}
+    out, seen = [], set()
+    rows = [(s_, m, e) for s_ in symptoms or [] for m, e in (links.get(s_) or {}).items() if e.get("ok")]
+    for s_, m, e in sorted(rows, key=lambda x: (-x[2]["up"], -x[2]["lift"])):
+        if m in seen:
+            continue
+        seen.add(m)
+        out.append({"move": m, "for": s_, "repos": e["up"], "of": e["up"] + e["down"], "made": e["k"], "funcs": e["n"], "lift": e["lift"]})
+    return out[:k]
 
 
 def removed_by(d: dict, lens: str, text: str) -> int:

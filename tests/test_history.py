@@ -136,6 +136,22 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(d["history"]["recipes"], {})                         # the guessed feature: no labels confirm guesses yet
         self.assertEqual(prior(d, ["hangs"], "timeout"), 1.0)               # one repository: nothing held out to test on
 
+    def test_moves_of_a_fix_and_no_size_cap(self):
+        from codelens.passes.history import attach_moves, mine_git
+        r = self.root
+        for i in range(30):                                     # a sweep of 30 files is still read, once
+            (r / f"m{i}.py").write_text(f"def m{i}():\n    try:\n        return {i}\n    except Exception:\n        pass\n")
+        run(r, "add", ".")
+        run(r, "commit", "-qm", "Add thirty modules")
+        rows = mine_git(self.root, 50)
+        big = next(x for x in rows if x["subject"] == "Add thirty modules")
+        self.assertEqual(len(big["status"]), 30)
+        self.assertEqual(set(big["status"].values()), {"A"})
+        attach_moves(self.root, rows)
+        fix = next(x for x in rows if x["subject"] == FIX)
+        self.assertIn("added option timeout to get()", fix["moves"])
+        self.assertIn("moves", big)                              # others are read too, to compare against
+
     def test_specific_forms(self):
         from codelens.passes.history import specific
         self.assertTrue(specific("swallow|x.catch(() => null)"))
@@ -144,9 +160,12 @@ class HistoryTest(unittest.TestCase):
         self.assertFalse(specific("measure|await x(x=0, x=x(x), x=x)"))
 
 
-def row(sha, kind, label=None, guess=None, lenses=(), symptoms=(), gone=(), roles=()):
-    return {"sha": hashlib.sha1(sha.encode()).hexdigest(), "kind": kind, "label": label, "guess": guess or kind, "why": None,
-            "lenses": {l: 1 for l in lenses}, "symptoms": list(symptoms), "gone": list(gone), "roles": list(roles)}
+def row(sha, kind, label=None, guess=None, lenses=(), symptoms=(), gone=(), roles=(), moves=None, funcs=4):
+    out = {"sha": hashlib.sha1(sha.encode()).hexdigest(), "kind": kind, "label": label, "guess": guess or kind, "why": None,
+           "lenses": {l: 1 for l in lenses}, "symptoms": list(symptoms), "gone": list(gone), "roles": list(roles)}
+    if moves is not None:                       # read for moves (possibly none found): each made by one of `funcs` functions
+        out["moves"], out["funcs"] = {m: 1 for m in moves}, funcs
+    return out
 
 
 def rep(name, rows):
@@ -259,6 +278,84 @@ class ChecksTest(unittest.TestCase):
                 self.assertIn("nobody/none: not in the memory", out.getvalue())
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class MovesTest(unittest.TestCase):
+    def test_python(self):
+        from codelens.passes.moves import of_files
+        a = b"def load():\n    try:\n        return get(u)\n    except Exception:\n        pass\n\ndef keep():\n    return 1\n"
+        b = b"def load():\n    try:\n        return get(u, timeout=10)\n    except Exception as e:\n        log(e)\n        raise\n\ndef keep():\n    return 1\n"
+        m = of_files(a, b, ".py")
+        self.assertIn("added option timeout to get()", m)
+        self.assertIn("gave an empty catch a body", m)
+        self.assertNotIn("added function", m)
+        self.assertEqual(of_files(b"def f():\n    return call(retries=3)\n", b"def f():\n    return call(retries=5)\n", ".py"),
+                         {"changed option retries (raised)"})
+
+    def test_tsx(self):
+        from codelens.passes.moves import of_files
+        a = b"function A({id}){ useEffect(() => { fetch(u) }, []); for (const x of xs) { save(x) } return x.y }"
+        b = b"function A({id}){ useEffect(() => { if (!id) return; fetch(u, { signal }) }, [id]); save(xs); return x?.y }"
+        m = of_files(a, b, ".tsx")
+        for want in ("added a hook dependency", "added guard", "added null check", "added option signal to fetch()",
+                     "moved a call out of a loop"):
+            self.assertIn(want, m)
+        self.assertEqual(of_files(a, a, ".tsx"), set())          # the same code makes no move
+        self.assertEqual(of_files(b"x", b"y", ".txt"), set())    # a language without a grammar makes none either
+
+    def test_sites(self):
+        from codelens.passes.moves import sites
+        src = b"async function a(){\n  for (const x of xs) { await save(x) }\n  fetch(u);\n  fetch(v, { signal });\n  try { g() } catch (e) {}\n}"
+        got = {(s["move"], s["line"]) for s in sites(src, ".ts", ["added option signal to fetch()", "gave an empty catch a body",
+                                                               "moved a call out of a loop", "added guard"])}
+        self.assertEqual(got, {("moved a call out of a loop", 2), ("added option signal to fetch()", 3), ("gave an empty catch a body", 5)})
+
+
+def moves_repo(name, timeout_in_fails=0, n=200):
+    """Hang fixes add a time limit to get(); failure fixes add a guard, and some add time limits too; tidy-ups add guards."""
+    rows = [row(f"{name}h{i}", "fix", "fix", "fix", ["timeout"], ["hangs"], moves=["added option timeout to get()"]) for i in range(n)]
+    rows += [row(f"{name}f{i}", "fix", "fix", "fix", ["loading"], ["fails"],
+                 moves=["added guard"] + (["added option timeout to get()"] if i < timeout_in_fails else [])) for i in range(n)]
+    rows += [row(f"{name}o{i}", "refine", "refine", "change", moves=["added guard"]) for i in range(n)]
+    return rep(name, rows)
+
+
+class FixMovesTest(unittest.TestCase):
+    def test_a_link_counts_when_it_holds_in_two_repositories(self):
+        from codelens.passes.history import moves_for, rebuild
+        one = {"repos": {"a/x": moves_repo("a")}}
+        rebuild(one)
+        self.assertNotIn("hangs", one["move_links"])                   # one repository's habit: not even kept for review
+        self.assertEqual(moves_for({"history": one}, ["hangs"]), [])
+        many = {"repos": {k: moves_repo(k[0]) for k in ("a/x", "b/x", "c/x")}}
+        rebuild(many)
+        link = many["move_links"]["hangs"]["added option timeout to get()"]
+        self.assertTrue(link["ok"])
+        self.assertEqual((link["up"], link["down"], link["k"], link["n"]), (3, 0, 600, 2400))
+        self.assertEqual(link["null"], 0)                              # with symptoms shuffled it never passes
+        sh = many["move_links"]["~shuffled"]
+        self.assertEqual((sh["rounds"], sh["runs"], sh["chance"], sh["used"]), (40, 5, 0, 2))   # and the gate passes nothing by luck
+        again = many["move_links"]
+        rebuild(many)
+        self.assertIs(many["move_links"], again)                       # unchanged repositories: the test is not run again
+        self.assertTrue(many["move_links"]["fails"]["added guard"]["ok"])
+        got = moves_for({"history": many}, ["hangs"])
+        self.assertEqual([(x["move"], x["for"], x["repos"], x["of"]) for x in got], [("added option timeout to get()", "hangs", 3, 3)])
+        self.assertNotIn("added function", str(many["move_links"]))
+        self.assertFalse(many["moves"]["added guard"]["ok"])     # tidy-ups add guards as often: no fix shape, only a link
+
+    def test_a_link_from_few_functions_or_luck_is_not_used(self):
+        from codelens.passes.history import rebuild
+        few = {"repos": {k: moves_repo(k[0], n=3) for k in ("a/x", "b/x", "c/x")}}
+        rebuild(few)                                                  # 3 fixes a repository: too few functions to vote
+        link = ((few["move_links"].get("hangs") or {}).get("added option timeout to get()") or {})
+        self.assertFalse(link.get("ok", False))
+
+    def test_a_move_every_fix_makes_is_no_link(self):
+        from codelens.passes.history import rebuild
+        h = {"repos": {k: moves_repo(k[0], timeout_in_fails=200) for k in ("a/x", "b/x", "c/x")}}
+        rebuild(h)
+        self.assertFalse(((h["move_links"].get("hangs") or {}).get("added option timeout to get()") or {}).get("ok", False))
 
 
 if __name__ == "__main__":

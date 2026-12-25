@@ -142,9 +142,19 @@ export class FocusView {
     if (a.suspects.length) step("Suspects", [h("p", "Lines that look like the symptom itself. Check each one."),
       h("ul.f-routes", a.suspects.map(x => h("li", this.at(x.path, x.line), " ", h("span.soft.small", x.why), gone(x), h("div", h("code.small", x.text)), this.judge(x.lens, x.text))))],
       "Which of these could cause what you were asked about, and how would you prove it?");
+    const mv = a.moves || [], general = new Set(mv.map(m => m.move));
+    // moves: what fixes did to the code's structure, learned across repositories (passes/moves.py, history.fix_moves)
+    if (mv.length) step("What fixes do", [
+      h("p", `What past fixes for ${[...new Set(mv.map(m => m.for))].join(" and ")} did to the code, more often than other fixes, in at least two of the ${plural(a.learned.repos, "repository", "repositories")} you have read.` +
+        " Counted over the functions they changed. Under each, the places here where it could be made:"),
+      h("ul.f-routes", mv.map(m => h("li", h("b", m.move),
+        h("span.soft.small", ` fixes for ${m.for}: ${m.made} of ${plural(m.funcs, "function")}, ${m.lift}× as often as other fixes; held in ${m.repos} of ${plural(m.of, "repository", "repositories")}` + (m.here ? `; ${m.here} of the past fixes below made it` : "")),
+        m.sites.length ? h("ul.small", m.sites.map(x => h("li", this.at(x.path, x.line), " ", h("code.small", x.text)))) : null)))],
+      "Which of these moves would fix what you were asked about, and where would you make it?");
     const commit = c => h("li", h("span.soft.small", `${c.date} ${c.sha.slice(0, 8)} `), c.subject,
       c.targets && c.targets.length ? h("div.small.soft", "Targeted: ", c.targets.slice(0, 4).map((t, j) => [j ? ", " : "", h("code", t.split("::")[1]), ` in ${t.split("::")[0].split("/").pop()}`])) : null,
       h("details.f-peek", h("summary.small", "What it changed"),
+        c.moves && c.moves.length ? h("p.small", "Moves: ", c.moves.slice(0, 8).map((m, j) => [j ? ", " : "", general.has(m) ? h("b", { title: "A move fixes make in many repositories" }, m) : m])) : null,
         c.lines.length ? h("ul.f-diff", c.lines.slice(0, 4).map(l => h("li", h("code.small" + (l.sign === "+" ? ".f-add" : ".f-del"), `${l.sign} ${l.text}`), h("span.soft.small", ` ${l.path.split("/").pop()}`)))) : null,
         h("p.small", button("Read the whole diff, guess first", () => cx.go({ v: "change", c: c.sha, q: null }), { cls: "quiet", icon: "eye" }))));
     const hot = a.hot || [];

@@ -136,6 +136,24 @@ def show_review(rv, repos=True):
         for s, e in sorted(sy.items(), key=lambda kv: -kv[1]["n"]):
             print(f"  {s:8} {'used' if e['ok'] else 'not used':8} {e['gain']:+.2f} bits a lever, held in {e['won']} of {e['won'] + e['lost']} "
                   f"repositories; top 3 levers covered {e['top3']:.0%} (no symptom: {e['base3']:.0%}), {e['n']} levers tested")
+    links = rv.get("links") or []
+    if links:
+        sh = rv.get("shuffled") or {}
+        print(f"Moves (what a fix changed in the code's structure, per changed function): {sh.get('used', 0)} symptom links used. "
+              "Used: fixes for the symptom made the move more often than other fixes in at least two repositories and in more than not, "
+              f"and it passed in none of {sh.get('rounds', 0)} rounds with symptoms shuffled. The same gate on data with shuffled symptoms, "
+              f"where there is nothing to find, passed {sh.get('chance', 0)} links on average ({sh.get('luck')})." + (f" {sh['why']}." if sh.get("why") else ""))
+        for x in links:
+            print(f"  {'used' if x['ok'] else 'not used':8} {x['for']:6} -> {x['move']}: {x['k']} of {x['n']} functions, {x['lift']}x as often "
+                  f"as other fixes; for in {x['up']}, against in {x['down']} repositories; passed {x.get('null', 0):.0%} of shuffles")
+    mv = rv.get("moves") or {}
+    if mv:
+        print("Fixes against other commits, per changed function (information only: being a fix is not a shape):")
+        for m, e in sorted(mv.items(), key=lambda kv: -kv[1]["fix"])[:12]:
+            print(f"  {m}: {e['fix']} in fixes, {e['other']} in others, {e['lift']}x; more in fixes in {e['won']} of {e['won'] + e['lost']} repositories")
+    smv = (rv.get("validation") or {}).get("moves") or {}
+    for s, e in sorted(smv.items(), key=lambda kv: -kv[1]["n"]):
+        print(f"  moves for {s:8} {'used' if e['ok'] else 'not used':8} {e['gain']:+.2f} bits, held in {e['won']} of {e['won'] + e['lost']} repositories")
 
 
 def main():

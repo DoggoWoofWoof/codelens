@@ -221,6 +221,7 @@ class Ask:
 
         return {"q": q, "question": True, "symptoms": syms, "topic": word, "found": bool(files),
                 "parts": [{"path": d} for d in (sc or {}).get("folders", [])], "files": (sc or {}).get("files", []),
+                "read": sorted(texts, key=lambda f: (-served.get(f, 0), -users(f), f))[:MAX_MOVE_FILES],
                 "nfiles": len(files), "enter": self.enter(sc), "libs": self.libs(files, texts),
                 "suspects": self.suspects(texts, syms), "levers": levers,
                 "fixed": self.fixed(files, syms, [x["id"] for x in levers]),
@@ -404,8 +405,44 @@ def ask(p, q: str) -> dict:
     levers.sort(key=lambda lv: (-round(lv["weight"], 1), -round(lv["prior"], 1), order[lv["id"]]))
     o["levers"] = levers
     o["suspects"] = [{**x, "removed": removed_by(d, x["lens"], x["text"])} for x in o["suspects"] if not muted(d, x["lens"], x["text"])]
+    try:
+        o["moves"] = general_moves(p, d, o)
+    except Exception:                          # no parser for moves here (the website's stand-in): the page goes on without them
+        o["moves"] = []
     o["learned"] = {"repos": sum(r.get("status") == "in" for r in ((d.get("history") or {}).get("repos") or {}).values()), "verdicts": sum(v.get("real", 0) + v.get("not", 0) for v in d["lenses"].values()), "added": len(d["added"])}
     return o
+
+
+MAX_MOVE_FILES = 40     # files of the part asked about that are searched for places a general fix move could be made
+
+
+def general_moves(p, d, o) -> list:
+    """The moves fixes make in every repository learned (history.moves_for), each with the places in the files asked about
+    where it could be made, and how many of this repository's own past fixes shown made it. Generic moves come with no
+    places: they are what to look for, not where."""
+    from .history import moves_for
+    from .moves import GRAMMARS, sites
+    out = moves_for(d, o["symptoms"])
+    if not out:
+        return []
+    want = [m["move"] for m in out]
+    kept = p.once("moves:sites", dict)
+    found = {m: [] for m in want}
+    for f in o.get("read") or []:
+        ext = f[f.rfind("."):].lower()
+        if ext not in GRAMMARS:
+            continue
+        key = (f, tuple(want))
+        if key not in kept:
+            try:
+                kept[key] = sites((p.root / f).read_bytes(), ext, want)
+            except (OSError, ValueError, RecursionError):
+                kept[key] = []
+        for s_ in kept[key]:
+            if len(found[s_["move"]]) < 6:
+                found[s_["move"]].append({"path": f, **s_})
+    mine = Counter(m for c in o.get("fixed") or [] for m in c.get("moves") or [])
+    return [{**m, "sites": found[m["move"]], "here": mine.get(m["move"], 0)} for m in out]
 
 
 def ask_brief(p, q: str) -> str:
