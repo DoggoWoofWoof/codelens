@@ -9,7 +9,7 @@ swallowing errors. Features say which kinds of file get changed together when so
 Where it shows:
   - on a question page: past fixes in the same files (guess what each changed, then read its diff), the files that
     needed the most fixes, and for "add" questions how features were added in this part;
-  - `python -m codelens learn <folder> ...` or `learn --org <name>` reads many repositories into your memory file
+  - `python -m codelens learn <folder> ...` or `learn --repo owner/name ...` reads many repositories into your memory file
     (~/.codelens/learned.json): per symptom, how often fixes touched each kind of lever; which kinds of file features
     change together; and the forms of lever lines fixes took out. Ask uses them on every project: levers that past
     fixes touched come first, and a line written the way fixes keep removing is marked. Only counts and line forms
@@ -92,11 +92,25 @@ CONV = re.compile(r"^(\w+)(\([^)]*\))?!?:\s*")
 TARGET = re.compile(r"(?:def|class|function|func|fn|interface|type|const|let|var|public|private|protected|static)\s+(?:async\s+)?\*?\s*([A-Za-z_]\w*)")
 
 
-def kind_of(subject: str) -> str:
-    """fix, feature, refine or change, from the subject: a conventional prefix (fix:, feat(x):) if there is one, else its words."""
+# commits that teach nothing about how code breaks: written by a bot, a version bump, a merge, a release
+BOT = re.compile(r"\[bot\]|dependabot|renovate|github-actions|snyk|greenkeeper|semantic-release|pre-commit-ci", re.I)
+CHORE = re.compile(r"^(bump |chore\(deps|build\(deps|fix\(deps|update dependenc|merge (branch|pull request|remote)|release v?\d|v?\d+\.\d+\.\d+$|initial commit$|wip$)", re.I)
+REVERT = re.compile(r'^Revert "(.+)"')
+# files nobody wrote by hand: their lines say nothing about a fix
+VENDOR = re.compile(r"(^|/)(vendor|node_modules|dist|third_party|generated|__generated__|\.next|coverage)/|\.min\.(js|css)$|(\.lock|-lock\.json|\.snap)$")
+
+
+def label_of(subject: str):
+    """The kind a commit says it is with a conventional prefix (fix:, feat(x):), or None: the ground truth the guess is
+    checked against."""
     m = CONV.match(subject)
-    if m and m[1].lower() in KINDS_CONV:
-        return KINDS_CONV[m[1].lower()]
+    return KINDS_CONV.get(m[1].lower()) if m else None
+
+
+def guess_of(subject: str, shape=None) -> str:
+    """fix, feature, refine or change from the words of a subject (a prefix taken off) and, for a plain sentence, the
+    diff's shape (born: new functions, plus and minus: lines added and taken out)."""
+    m = CONV.match(subject)
     if m:                                       # a scope ("admin: add a person"): the words after it say the kind
         subject = subject[m.end():]
     if FIX.search(subject):
@@ -107,7 +121,38 @@ def kind_of(subject: str) -> str:
         return "fix"
     if FEATURE.search(subject):
         return "feature"
+    if shape:
+        born, plus, minus = shape
+        if born >= 1 and plus >= 3 * max(1, minus) and plus >= 15:
+            return "feature"
+        if born == 0 and minus >= plus * 0.6:
+            return "refine"
     return "change"
+
+
+def kind_of(subject: str, shape=None) -> str:
+    """fix, feature, refine or change: the label if the commit carries one, else the guess."""
+    return label_of(subject) or guess_of(subject, shape)
+
+
+def noise_of(author: str, subject: str):
+    """Why a commit is left out of everything learned, or None."""
+    if BOT.search(author or ""):
+        return "bot"
+    if CHORE.search(subject):
+        return "chore"
+    return None
+
+
+def drop_reverted(rows):
+    """A revert, and the commit it took back, teach nothing: the second was not the fix after all."""
+    back = {m[1][:160] for x in rows if (m := REVERT.match(x["subject"]))}
+    for x in rows:
+        if REVERT.match(x["subject"]):
+            x["kind"], x["why"] = "noise", "revert"
+        elif x["subject"] in back and x["kind"] != "noise":
+            x["kind"], x["why"] = "noise", "reverted"
+    return rows
 
 
 def role(path: str) -> str:
@@ -166,24 +211,25 @@ def names(root, n=3000, paths=None, relative=True):
     out = []
     for block in text.split("\x1e")[1:]:
         head, _, body = block.partition("\n")
-        sha, date, subj = (head.split("\x1f") + ["", "", ""])[:3]
+        sha, date, author, subj = (head.split("\x1f") + ["", "", "", ""])[:4]
         st = {}
         for ln in body.split("\n"):
             k, _, f = ln.partition("\t")
-            if f and k[:1] in "AMDT":
+            if f and k[:1] in "AMDT" and not VENDOR.search(f):
                 st[f] = k[:1]
         if not st or len(st) > MAX_FILES:
             continue
-        out.append({"sha": sha, "date": date, "subject": subj[:160], "kind": kind_of(subj), "status": st,
-                    "files": [f for f in st if CODE.search(f)]})
-    return out
+        why = noise_of(author, subj)
+        out.append({"sha": sha, "date": date, "subject": subj[:160], "kind": "noise" if why else kind_of(subj), "why": why,
+                    "status": st, "files": [f for f in st if CODE.search(f)]})
+    return drop_reverted(out)
 
 
 def _git_log(root, how, args, relative):
     git = shutil.which("git")
     if not git:
         return None
-    cmd = [git, "-C", str(root), "log", "--format=%x1e%H%x1f%ad%x1f%s", "--date=short", "--no-color", *how] + (["--relative"] if relative else [])
+    cmd = [git, "-C", str(root), "log", "--format=%x1e%H%x1f%ad%x1f%an%x1f%s", "--date=short", "--no-color", *how] + (["--relative"] if relative else [])
     cmd += args
     try:
         run = subprocess.run(cmd, capture_output=True, timeout=900)
@@ -199,7 +245,7 @@ def _parse(text):
     out = []
     for block in text.split("\x1e")[1:]:
         head, _, body = block.partition("\n")
-        sha, date, subj = (head.split("\x1f") + ["", "", ""])[:3]
+        sha, date, author, subj = (head.split("\x1f") + ["", "", "", ""])[:4]
         allf, files, lens, shown, targets, path, seen = [], [], Counter(), [], Counter(), None, 0
         plus = minus = born = 0
         took, put = {}, set()                      # forms of lever lines taken out, and of lines put in
@@ -207,6 +253,8 @@ def _parse(text):
             if ln.startswith("diff --git "):
                 m = re.match(r"diff --git a/(.*?) b/(.*)$", ln)
                 p_ = m[2] if m else None
+                if p_ and VENDOR.search(p_):      # a lockfile, a bundle, generated code: not written by hand
+                    p_ = None
                 if p_:
                     allf.append(p_)
                 path = p_ if p_ and CODE.search(p_) else None
@@ -248,14 +296,14 @@ def _parse(text):
                     shown.append({"path": path, "sign": ln[0], "text": text[:180], "lens": hit[0]})
         if not allf or len(allf) > MAX_FILES:
             continue
-        kind = kind_of(subj)
-        if kind == "change":                   # a plain sentence: read the diff's shape instead
-            kind = "feature" if born >= 1 and plus >= 3 * max(1, minus) and plus >= 15 else "refine" if born == 0 and minus >= plus * 0.6 else "change"
+        label, guess, why = label_of(subj), guess_of(subj, (born, plus, minus)), noise_of(author, subj)
+        kind = "noise" if why else label or guess
         gone = [f"{l}|{f}" for f, l in took.items() if f not in put][:20]     # changed, not just edited (timeout=10 -> 30 keeps its form)
-        out.append({"sha": sha, "date": date, "subject": subj[:160], "kind": kind, "files": files[:12],
+        out.append({"sha": sha, "date": date, "subject": subj[:160], "kind": kind, "label": label, "guess": guess, "why": why,
+                    "files": files[:12],
                     "roles": sorted({role(f) for f in allf} - {"other"}), "targets": [t for t, _ in targets.most_common(8)],
                     "symptoms": symptoms_of(subj), "lenses": dict(lens.most_common()), "lines": shown, "gone": gone})
-    return out
+    return drop_reverted(out)
 
 
 def history_of(p, files, n=1500):
@@ -368,26 +416,234 @@ def recipe(rows) -> list:
 
 
 def learned_recipe(d: dict) -> list:
-    """The same, from every repository learned."""
+    """The same, from every repository accepted into the memory."""
     rec = {k: v for k, v in ((d.get("history") or {}).get("recipes") or {}).items() if v > 0}
     tot = sum(rec.values())
-    return [{"roles": k, "share": round(v / tot, 2), "n": v} for k, v in sorted(rec.items(), key=lambda kv: -kv[1])[:5]] if tot else []
+    return [{"roles": k, "share": round(v / tot, 2), "n": round(v)} for k, v in sorted(rec.items(), key=lambda kv: -kv[1])[:5]] if tot else []
 
 
-def _add(into: dict, src: dict, sign=1):
-    """Add (or take away) one repository's counts, nested one level for symptom -> lever."""
+def _add(into: dict, src: dict, w=1.0):
+    """Add one repository's counts, weighted, nested as deep as they go (symptom -> lever)."""
     for k, v in src.items():
         if isinstance(v, dict):
-            _add(into.setdefault(k, {}), v, sign)
+            _add(into.setdefault(k, {}), v, w)
         else:
-            into[k] = into.get(k, 0) + sign * v
-            if into[k] <= 0:
-                del into[k]
+            into[k] = into.get(k, 0) + w * v
 
 
-def learn_dir(root, name, n=3000, relative=True, extra=None):
-    """Read one repository's history and keep its counts in the memory file under `name`, replacing what an earlier read
-    of it left (so reading again never counts twice). Returns a summary, or None when git could not read it."""
+# ---------------------------------------------------------------- checks before anything is added
+# Nothing read from a repository goes into the memory as it is read. Its commits are cleaned first (bots, version bumps,
+# merges, reverts and the commits they took back, lockfiles and generated files: see noise_of, drop_reverted, VENDOR),
+# then the repository is judged (judge), then the memory is rebuilt from the repositories that passed (rebuild), and the
+# rebuild tests what was learned on repositories it did not learn from (held_out) before a question page may use it.
+MIN_COMMITS = 20      # fewer readable commits: too little to measure anything about the repository, so it is left out
+MIN_CHECK = 10        # guesses checked against labels: fewer and the share right means little
+MIN_RIGHT = 0.6       # the share of word-guesses a label must confirm before the unlabelled commits' guesses count
+MAX_COPY = 0.5        # this share of commits in common with a repository already in: a fork, a mirror, a template copy
+CAP = 400             # one repository weighs at most this many fixes (and features), so one long history cannot set the rest
+SKETCH = 32           # commit ids kept per repository, to tell copies apart: the smallest ones, cut to 10 characters
+MIN_HELD = 20         # held-out lever counts a symptom needs before its test means anything
+ALPHA = 10            # a symptom's own counts start from the levers of every fix and move off them only with evidence
+KEEP_FORMS = 100      # removed forms kept per repository
+
+
+def sketch(rows, k=SKETCH):
+    """The k smallest commit ids of a repository: two repositories' sketches estimate the share of commits they have in
+    common without keeping either history (commit ids are random, so the smallest are a fair sample)."""
+    return sorted({x["sha"][:10] for x in rows if x.get("sha")})[:k]
+
+
+def overlap(a, b, k=SKETCH) -> float:
+    """The estimated share of commits two repositories have in common (Jaccard), from their sketches."""
+    if not a or not b:
+        return 0.0
+    union = sorted(set(a) | set(b))[:k]
+    both = set(a) & set(b)
+    return sum(x in both for x in union) / len(union)
+
+
+def summarize(every):
+    """One repository's commits as counts, kept apart by where each commit's kind came from: its own label (fix:,
+    feat:), or a guess from its words and diff. The two are only merged after the guesses are checked (rebuild)."""
+    rows = [x for x in every if x["kind"] != "noise"]
+    out = {"commits_read": len(rows), "kinds": dict(Counter(x["kind"] for x in rows)),
+           "noise": dict(Counter(x.get("why") or "noise" for x in every if x["kind"] == "noise")),
+           "guesses": {}, "sketch": sketch(every),
+           "fix": {"label": _fixes([]), "guess": _fixes([])}, "feature": {"label": _feats([]), "guess": _feats([])}}
+    for x in rows:                                 # how often the words alone guess what the label says
+        if x.get("label") in ("fix", "feature", "refine") and x.get("guess") in ("fix", "feature"):
+            g = out["guesses"].setdefault(x["guess"], [0, 0])
+            g[0] += x["label"] == x["guess"]
+            g[1] += 1
+    for src in ("label", "guess"):
+        pick = (lambda x: x.get("label") is not None) if src == "label" else (lambda x: x.get("label") is None)
+        out["fix"][src] = _fixes([x for x in rows if x["kind"] == "fix" and pick(x)])
+        out["feature"][src] = _feats([x for x in rows if x["kind"] == "feature" and pick(x)])
+    fix_forms = set(out["fix"]["label"]["forms"]) | set(out["fix"]["guess"]["forms"])
+    other = [x for x in rows if x["kind"] != "fix"]
+    out["other"] = {"n": len(other), "forms": dict(Counter(f for x in other for f in set(x.get("gone") or ()) if f in fix_forms))}
+    return out
+
+
+def _fixes(rows):
+    sym, lens, forms = defaultdict(Counter), Counter(), Counter()
+    for x in rows:
+        for l in x["lenses"]:
+            lens[l] += 1                        # commits that touched the kind, not lines: a big diff counts once
+            for s in x["symptoms"] or ["fix"]:
+                sym[s][l] += 1
+        for f in set(x.get("gone") or ()):
+            if specific(f):
+                forms[f] += 1
+    return {"n": len(rows), "sym_lens": {s: dict(v) for s, v in sym.items()}, "lens": dict(lens),
+            "forms": dict(forms.most_common(KEEP_FORMS))}
+
+
+def _feats(rows):
+    return {"n": len(rows), "recipes": dict(Counter(" + ".join(x["roles"]) for x in rows if x.get("roles"))),
+            "feature_lens": dict(Counter(l for x in rows for l in x["lenses"]))}
+
+
+def judge(h: dict, name: str, rep: dict):
+    """Whether a repository's counts may go in: 'in', or 'held' with the reasons (a held repository waits for
+    `codelens learn --accept NAME`), or 'skipped' when there is too little to read."""
+    why = []
+    if rep["commits_read"] < MIN_COMMITS:
+        return "skipped", [f"{rep['commits_read']} readable commits, fewer than {MIN_COMMITS}: too little to check"]
+    for other, r in (h.get("repos") or {}).items():
+        if other != name and r.get("status") == "in":
+            o = overlap(rep["sketch"], r.get("sketch"))
+            if o >= MAX_COPY:
+                why.append(f"shares about {o:.0%} of its commits with {other}: a copy would count the same fixes twice")
+    return ("held" if why else "in"), why
+
+
+def trusted(r: dict, pool: dict) -> dict:
+    """Whether a repository's guessed kinds count, per kind: when its labels confirm its own guesses often enough, or,
+    with too few labels to tell, when every other repository's labels confirm them. Returns {kind: (yes, right, of)}."""
+    out = {}
+    for kind in ("fix", "feature"):
+        right, of = (r.get("guesses") or {}).get(kind, [0, 0])
+        if of < MIN_CHECK:
+            right, of = pool.get(kind, [0, 0])
+        out[kind] = (of >= MIN_CHECK and right / of >= MIN_RIGHT, right, of)
+    return out
+
+
+def rebuild(h: dict):
+    """The memory's shared counts, from the repositories that passed, each weighed so no one history outweighs the rest,
+    with each repository's guessed kinds counted only when labels confirmed them. Then the held-out test. In place."""
+    inn = {k: r for k, r in (h.get("repos") or {}).items() if r.get("status") == "in" and "fix" in r}
+    pool = {"fix": [0, 0], "feature": [0, 0]}
+    for r in inn.values():
+        for kind, (a, b) in (r.get("guesses") or {}).items():
+            pool[kind][0] += a
+            pool[kind][1] += b
+    h["guesses"] = pool
+    for part in ("sym_lens", "lens", "recipes", "feature_lens"):
+        h[part] = {}
+    forms = {}
+    for name, r in inn.items():
+        use = trusted(r, pool)
+        r["uses"] = {k: [bool(v[0]), v[1], v[2]] for k, v in use.items()}
+        fx = [r["fix"]["label"]] + ([r["fix"]["guess"]] if use["fix"][0] else [])
+        ft = [r["feature"]["label"]] + ([r["feature"]["guess"]] if use["feature"][0] else [])
+        nf, nt = sum(x["n"] for x in fx), sum(x["n"] for x in ft)
+        r["weight"] = {"fix": round(min(1.0, CAP / nf), 3) if nf else 0, "feature": round(min(1.0, CAP / nt), 3) if nt else 0}
+        for x in fx:
+            _add(h["sym_lens"], x["sym_lens"], r["weight"]["fix"])
+            _add(h["lens"], x["lens"], r["weight"]["fix"])
+        for x in ft:
+            _add(h["recipes"], x["recipes"], r["weight"]["feature"])
+            _add(h["feature_lens"], x["feature_lens"], r["weight"]["feature"])
+        mine_ = Counter()
+        for x in fx:
+            mine_.update(x["forms"])
+        for f, n in mine_.items():
+            e = forms.setdefault(f, {"fix": 0, "other": 0, "repos": 0, "nfix": 0, "nother": 0})
+            e["fix"] += n                       # fixes that took it out, against other commits that did, in the same repositories
+            e["other"] += (r.get("other") or {}).get("forms", {}).get(f, 0)
+            e["repos"] += 1
+            e["nfix"] += nf
+            e["nother"] += (r.get("other") or {}).get("n", 0)
+    for part in ("sym_lens", "lens", "recipes", "feature_lens"):
+        h[part] = _round(h[part])
+    h["forms"] = forms
+    h["validation"] = held_out(h, inn)
+    return h
+
+
+def _round(d):
+    return {k: _round(v) if isinstance(v, dict) else round(v, 2) for k, v in d.items() if isinstance(v, dict) or v > 0.004}
+
+
+def _used(r, part):
+    """A repository's counts of one part, as rebuild used them (labelled, and guessed when trusted), unweighted."""
+    out = {}
+    kind = "fix" if part == "sym_lens" else "feature"
+    srcs = ["label"] + (["guess"] if (r.get("uses") or {}).get(kind, [False])[0] else [])
+    for s in srcs:
+        _add(out, r[kind][s][part])
+    return out
+
+
+def held_out(h: dict, inn: dict) -> dict:
+    """Test the levers learned per symptom on repositories they were not learned from: for each repository, take its
+    counts out of the memory, then ask whether knowing the symptom predicts the kinds of line its fixes changed better
+    than not knowing it (bits gained per lever touched, smoothed). A symptom whose gain does not hold up across
+    repositories is not used to order a question page's levers (prior returns 1 for it)."""
+    import math
+    pool = h.get("sym_lens") or {}
+    levers = sorted({l for row in pool.values() for l in row} | {l for r in inn.values() for row in _used(r, "sym_lens").values() for l in row})
+    k = max(1, len(levers))
+    out, fits = {}, {}
+    for name, r in inn.items():
+        mine_ = _used(r, "sym_lens")
+        if not mine_:
+            continue
+        w = (r.get("weight") or {}).get("fix", 0)
+        rest = {s: {l: v - w * mine_.get(s, {}).get(l, 0) for l, v in row.items()} for s, row in pool.items()}
+        every = Counter()
+        for row in rest.values():
+            every.update({l: max(0.0, v) for l, v in row.items()})
+        all_ = sum(every.values())
+        gain_r = n_r = 0
+        for s, row in mine_.items():
+            cond = {l: max(0.0, v) for l, v in (rest.get(s) or {}).items()}
+            tot = sum(cond.values())
+            n = sum(row.values())
+            if not n:
+                continue
+            pa = {l: (every.get(l, 0) + 1) / (all_ + k) for l in row}        # every fix, add-one smoothed
+            # the symptom's own, shrunk toward every fix: add-one alone would favour the smaller count for levers neither saw
+            g = sum(c * math.log2(((cond.get(l, 0) + ALPHA * pa[l]) / (tot + ALPHA)) / pa[l]) for l, c in row.items())
+            top_c = [l for l, _ in sorted(cond.items(), key=lambda kv: -kv[1])[:3]]
+            top_a = [l for l, _ in sorted(every.items(), key=lambda kv: -kv[1])[:3]]
+            e = out.setdefault(s, {"gain": 0.0, "n": 0, "won": 0, "lost": 0, "top3": 0, "base3": 0})
+            e["gain"] += g
+            e["n"] += n
+            e["top3"] += sum(c for l, c in row.items() if l in top_c)
+            e["base3"] += sum(c for l, c in row.items() if l in top_a)
+            if n >= 5:
+                e["won" if g > 0 else "lost"] += 1
+            gain_r += g
+            n_r += n
+        if n_r:
+            fits[name] = round(gain_r / n_r, 3)
+            r["fit"] = fits[name]
+    for s, e in out.items():
+        e["ok"] = bool(e["n"] >= MIN_HELD and e["gain"] > 0 and e["won"] >= 2 and e["won"] > e["lost"])
+        e["gain"] = round(e["gain"] / e["n"], 3) if e["n"] else 0
+        e["top3"] = round(e["top3"] / e["n"], 2) if e["n"] else 0
+        e["base3"] = round(e["base3"] / e["n"], 2) if e["n"] else 0
+    return {"symptoms": out, "repos": len(fits)}
+
+
+def learn_dir(root, name, n=3000, relative=True, extra=None, dry=False):
+    """Read one repository's history, check it, and keep its counts in the memory file under `name` (replacing an earlier
+    read of it, so reading again never counts twice). It goes into the shared counts only if it passes judge; then the
+    memory is rebuilt and tested (rebuild). `dry`: check and report, write nothing. Returns a summary, or None when git
+    could not read it."""
     from .explainback import LOCK, load, save
     every = mine_git(root, n, relative=relative, branches=True)
     if every is None:
@@ -395,38 +651,65 @@ def learn_dir(root, name, n=3000, relative=True, extra=None):
         git = _git_dir(Path(root))
         if not git:
             return None
-        every = [{**x, "kind": "fix", "roles": sorted({role(f) for f in x["files"]}), "targets": [], "gone": []}
-                 for x in mine(Repo(Folder(Path(root), git)), min(n, 600))]
-    fx = [x for x in every if x["kind"] == "fix"]
-    feats = [x for x in every if x["kind"] == "feature"]
-    sym, lens, forms = defaultdict(Counter), Counter(), Counter()
-    for x in fx:
-        for l in x["lenses"]:
-            lens[l] += 1                        # commits that touched the kind, not lines: a big diff counts once
-            for s in x["symptoms"] or ["fix"]:
-                sym[s][l] += 1
-        for f in set(x["gone"]):
-            if specific(f):
-                forms[f] += 1
-    mine_ = {"sym_lens": {s: dict(v) for s, v in sym.items()}, "lens": dict(lens),
-             "recipes": dict(Counter(" + ".join(x["roles"]) for x in feats if x["roles"])),
-             "feature_lens": dict(Counter(l for x in feats for l in x["lenses"])),
-             "forms": dict(forms.most_common(300))}
-    kinds = Counter(x["kind"] for x in every)
+        every = [{**x, "kind": "fix", "label": None, "guess": "fix", "roles": sorted({role(f) for f in x["files"]}),
+                  "targets": [], "gone": []} for x in mine(Repo(Folder(Path(root), git)), min(n, 600))]
+    rep = summarize(every)
     with LOCK:
         d = load()
         h = d.setdefault("history", {})
-        h.setdefault("repos", {})
-        old = h["repos"].get(name)
-        for part in mine_:
-            h.setdefault(part, {})
-            if old:
-                _add(h[part], old.get(part) or {}, -1)
-            _add(h[part], mine_[part])
-        h["repos"][name] = {"kinds": dict(kinds), "commits_read": len(every), **(extra or {}), **mine_}
+        repos = h.setdefault("repos", {})
+        old = repos.get(name) or {}
+        if old.get("status") == "dropped":
+            return {"repo": name, "status": "dropped", "why": ["dropped earlier: `codelens learn --accept` brings it back"],
+                    "kinds": old.get("kinds") or {}}
+        status, why = judge(h, name, rep)
+        if old.get("accepted") and status == "held":
+            status, why = "in", [f"accepted by you ({'; '.join(why)})"]
+        repos[name] = {**{k: v for k, v in old.items() if k in ("accepted", "pushed")}, "status": status, "why": why,
+                       **(extra or {}), **(rep if status != "skipped" else {k: rep[k] for k in ("commits_read", "kinds", "noise")})}
+        rebuild(h)
+        r = repos[name]
+        out = {"repo": name, "status": status, "why": why, "kinds": rep["kinds"], "noise": rep["noise"],
+               "guesses": rep["guesses"], "uses": r.get("uses"), "weight": r.get("weight"), "fit": r.get("fit")}
+        if not dry:
+            save(d)
+    return out
+
+
+def review(d: dict) -> dict:
+    """What the memory holds and why: each repository's status and reasons, how often labels confirmed the guesses, and
+    the held-out test per symptom."""
+    h = d.get("history") or {}
+    return {"repos": {k: {x: r.get(x) for x in ("status", "why", "kinds", "noise", "uses", "weight", "fit", "commits_read")}
+                      for k, r in sorted((h.get("repos") or {}).items())},
+            "guesses": h.get("guesses") or {}, "validation": h.get("validation") or {}}
+
+
+def decide(names, status):
+    """Accept held repositories into the memory ('in'), or drop repositories out of it ('dropped': counts removed and
+    never read again until accepted). Returns {name: what happened}."""
+    from .explainback import LOCK, load, save
+    out = {}
+    with LOCK:
+        d = load()
+        h = d.setdefault("history", {})
+        repos = h.setdefault("repos", {})
+        for nm in names:
+            nm = nm.lower()
+            r = repos.get(nm)
+            if r is None:
+                out[nm] = "not in the memory"
+            elif status == "in" and "fix" not in r:
+                out[nm] = "nothing kept to accept: read it again (it was skipped, dropped or read by an older version)"
+            elif status == "in":
+                r.update(status="in", accepted=True, why=["accepted by you"])
+                out[nm] = "accepted"
+            else:
+                repos[nm] = {"status": "dropped", "why": ["dropped by you"], "pushed": r.get("pushed"), "kinds": r.get("kinds")}
+                out[nm] = "dropped"
+        rebuild(h)
         save(d)
-    return {"repo": name, "fixes": len(fx), "kinds": dict(kinds), "top": lens.most_common(6), "recipes": recipe(feats),
-            "by_symptom": {s: v.most_common(3) for s, v in sym.items()}}
+    return out
 
 
 def slug_of(root) -> str:
@@ -444,44 +727,60 @@ def slug_of(root) -> str:
     return Path(root).name
 
 
-def learn(folders, n=3000):
-    """Read the history of each folder into the memory file. Returns a summary per repository."""
+def partial(root) -> bool:
+    """A partial clone keeps no file contents: reading its old diffs would fetch every past version one at a time."""
+    git = shutil.which("git")
+    try:
+        r = subprocess.run([git, "-C", str(root), "config", "--get-regexp", r"remote\..*\.promisor|extensions\.partialclone"],
+                           capture_output=True, timeout=30) if git else None
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(r and r.returncode == 0 and r.stdout.strip())
+
+
+def learn(folders, n=3000, dry=False, say=None):
+    """Read the history of each folder, check it, and keep what passes. Returns a summary per repository; `say` hears
+    each as it is done."""
     out = []
     for folder in folders:
         root = Path(folder).expanduser().resolve()
-        got = learn_dir(root, slug_of(root), n)
-        out.append(got or {"repo": str(root), "error": "not a git repository"})
+        if partial(root):
+            got = {"repo": slug_of(root), "status": "skipped", "why": ["a partial clone: its old diffs would be downloaded one "
+                                                                      "file at a time; read it with --repo OWNER/NAME instead"]}
+        else:
+            got = learn_dir(root, slug_of(root), n, dry=dry) or {"repo": str(root), "status": "error", "why": ["not a git repository"]}
+        out.append(got)
+        if say:
+            say(got)
     return out
 
 
-def org_repos(org, limit=5000):
-    """The repositories of a GitHub organization (or user) you can read, from the GitHub CLI: forks and empty ones left out."""
+def learn_repos(names, n=3000, again=False, say=print, dry=False):
+    """Only the repositories named (owner/name), one at a time: a shallow bare clone of the last n commits of every branch
+    into a temporary folder, read and checked, then deleted. Only the counts of what passes stay, in the memory file. A
+    repository read before and not pushed to since is skipped (unless `again`). Never a whole organization: name each."""
     import json
-    gh = shutil.which("gh")
-    if not gh:
-        raise RuntimeError("Reading an organization needs the GitHub CLI: install it (https://cli.github.com) and run `gh auth login`.")
-    r = subprocess.run([gh, "repo", "list", org, "--limit", str(limit), "--source", "--json", "nameWithOwner,isEmpty,pushedAt"],
-                       capture_output=True, timeout=300)
-    if r.returncode != 0:
-        raise RuntimeError(r.stderr.decode("utf-8", "replace").strip() or f"gh could not list {org}")
-    return [x for x in json.loads(r.stdout or b"[]") if not x.get("isEmpty")]
-
-
-def learn_org(org, n=3000, limit=5000, again=False, say=print):
-    """Every repository of an organization, one at a time: a shallow bare clone of its last n commits into a temporary
-    folder, read, then deleted. Only the counts stay, in the memory file. A repository read before and not pushed to
-    since is skipped (unless `again`), so running it every month reads only what changed."""
     import tempfile
     from .explainback import load
     gh = shutil.which("gh")
-    repos = org_repos(org, limit)
+    if not gh:
+        raise RuntimeError("Reading a GitHub repository needs the GitHub CLI: install it (https://cli.github.com) and run `gh auth login`.")
     seen = (load().get("history") or {}).get("repos") or {}
-    say(f"{len(repos)} repositories in {org}")
     done = []
-    for i, x in enumerate(repos, 1):
-        name, pushed = x["nameWithOwner"].lower(), x.get("pushedAt") or ""
-        if not again and seen.get(name, {}).get("pushed") == pushed:
-            say(f"[{i}/{len(repos)}] {name}: read before, nothing pushed since")
+    for i, want in enumerate(names, 1):
+        tag = f"[{i}/{len(names)}] {want}"
+        v = subprocess.run([gh, "repo", "view", want, "--json", "nameWithOwner,pushedAt"], capture_output=True, timeout=120)
+        if v.returncode != 0:
+            say(f"{tag}: not found ({v.stderr.decode('utf-8', 'replace').strip()[:120]})")
+            continue
+        info = json.loads(v.stdout)
+        name, pushed = info["nameWithOwner"].lower(), info.get("pushedAt") or ""
+        was = seen.get(name) or {}
+        if was.get("status") == "dropped":
+            say(f"{tag}: dropped earlier, not read")
+            continue
+        if not again and was.get("pushed") == pushed and "status" in was:
+            say(f"{tag}: read before, nothing pushed since")
             continue
         tmp = Path(tempfile.mkdtemp(prefix="codelens-learn-"))
         try:
@@ -489,17 +788,31 @@ def learn_org(org, n=3000, limit=5000, again=False, say=print):
             r = subprocess.run([gh, "repo", "clone", name, str(dest), "--", "--bare", "--quiet", "--no-tags", f"--depth={n}",
                                 "--no-single-branch"], capture_output=True, timeout=1800)   # every branch, as a local read sees
             if r.returncode != 0:
-                say(f"[{i}/{len(repos)}] {name}: could not clone ({r.stderr.decode('utf-8', 'replace').strip()[:120]})")
+                say(f"{tag}: could not clone ({r.stderr.decode('utf-8', 'replace').strip()[:120]})")
                 continue
-            got = learn_dir(dest, name, n, relative=False, extra={"pushed": pushed})
+            got = learn_dir(dest, name, n, relative=False, extra={"pushed": pushed}, dry=dry)
             if got:
                 done.append(got)
-                say(f"[{i}/{len(repos)}] {name}: {got['kinds']}")
+                say(f"{tag}: {line(got)}")
         except subprocess.TimeoutExpired:
-            say(f"[{i}/{len(repos)}] {name}: took too long, left out")
+            say(f"{tag}: took too long, left out")
         finally:
             remove(tmp)
     return done
+
+
+def line(got: dict) -> str:
+    """One repository's result in a line: what happened to it and why."""
+    k = got.get("kinds") or {}
+    bits = [got.get("status", "?"), f"fix {k.get('fix', 0)}, feature {k.get('feature', 0)}, refine {k.get('refine', 0)}"]
+    if got.get("noise"):
+        bits.append("left out " + ", ".join(f"{v} {w}" for w, v in got["noise"].items()))
+    u = got.get("uses") or {}
+    if u.get("fix") and not u["fix"][0]:
+        bits.append(f"guessed fixes not counted (labels confirmed {u['fix'][1]} of {u['fix'][2]})")
+    if (got.get("weight") or {}).get("fix", 1) < 1:
+        bits.append(f"weighed {got['weight']['fix']:.2f} (a long history)")
+    return "; ".join(bits + list(got.get("why") or []))
 
 
 def remove(path):
@@ -524,22 +837,29 @@ def remove(path):
 
 def prior(d: dict, symptoms, lens: str) -> float:
     """How much more often past fixes for these symptoms touched this kind of lever than fixes in general, from every
-    repository learned (the lift: 1 is no more than usual). A share alone would put the commonest kind first for every
-    symptom; the lift puts first what is particular to it: time limits for hangs, model options for cost. 1 with too
+    repository accepted (the lift: 1 is no more than usual). A share alone would put the commonest kind first for every
+    symptom; the lift puts first what is particular to it: time limits for hangs, model options for cost. Only symptoms
+    whose levers held up on repositories they were not learned from count (held_out); 1 for the rest, and with too
     little evidence."""
-    sl = (d.get("history") or {}).get("sym_lens") or {}
+    h = d.get("history") or {}
+    sl = h.get("sym_lens") or {}
+    ok = {s for s, e in ((h.get("validation") or {}).get("symptoms") or {}).items() if e.get("ok")}
+    syms = [s for s in symptoms or ["fix"] if s in ok]
+    if not syms:
+        return 1.0
     every = Counter()
     for row in sl.values():
         every.update({k: max(0, v) for k, v in row.items()})
     tot = hit = 0
-    for s in symptoms or ["fix"]:
+    for s in syms:
         row = sl.get(s) or {}
         tot += sum(max(0, v) for v in row.values())
         hit += max(0, row.get(lens, 0))
     if tot < 10 or not every:
         return 1.0
     k, all_ = len(every), sum(every.values())
-    return ((hit + 1) / (tot + k)) / ((every[lens] + 1) / (all_ + k))
+    pa = (every[lens] + 1) / (all_ + k)
+    return ((hit + ALPHA * pa) / (tot + ALPHA)) / pa          # shrunk as held_out tests it
 
 
 def specific(form: str) -> bool:
@@ -552,9 +872,15 @@ def specific(form: str) -> bool:
 
 
 def removed_by(d: dict, lens: str, text: str) -> int:
-    """How many fixes, across every repository learned, took out a line of this form: a line written the way fixes
-    keep removing is a suspect wherever it appears."""
+    """How many fixes, across the repositories accepted, took out a line of this form: a line written the way fixes keep
+    removing is a suspect wherever it appears. Counted only when fixes in at least two repositories took it out, and
+    fixes took it out more often than other commits did for their number (else it is churn, not a lesson)."""
     from .explainback import shape
     f = f"{lens}|{shape(text)}"
-    n = ((d.get("history") or {}).get("forms") or {}).get(f, 0)
-    return n if n >= 2 and specific(f) else 0
+    e = ((d.get("history") or {}).get("forms") or {}).get(f)
+    if not isinstance(e, dict) or not specific(f) or e.get("repos", 0) < 2 or e.get("fix", 0) < 2:
+        return 0
+    nf, no = e.get("nfix", 0), e.get("nother", 0)
+    if nf and no and e["fix"] / nf <= e.get("other", 0) / no:
+        return 0
+    return e["fix"]

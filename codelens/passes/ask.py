@@ -404,7 +404,7 @@ def ask(p, q: str) -> dict:
     levers.sort(key=lambda lv: (-round(lv["weight"], 1), -round(lv["prior"], 1), order[lv["id"]]))
     o["levers"] = levers
     o["suspects"] = [{**x, "removed": removed_by(d, x["lens"], x["text"])} for x in o["suspects"] if not muted(d, x["lens"], x["text"])]
-    o["learned"] = {"repos": len((d.get("history") or {}).get("repos") or {}), "verdicts": sum(v.get("real", 0) + v.get("not", 0) for v in d["lenses"].values()), "added": len(d["added"])}
+    o["learned"] = {"repos": sum(r.get("status") == "in" for r in ((d.get("history") or {}).get("repos") or {}).values()), "verdicts": sum(v.get("real", 0) + v.get("not", 0) for v in d["lenses"].values()), "added": len(d["added"])}
     return o
 
 

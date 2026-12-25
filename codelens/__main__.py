@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import socket
 import sys
 import threading
@@ -58,33 +59,83 @@ def running(port: int) -> bool:
 
 
 def learn(argv):
-    """codelens learn: read repositories' commit history into your memory file (counts and line forms only)."""
-    from .passes.history import learn as read_folders, learn_org
+    """codelens learn: read repositories' commit history, check it, and keep what passes in your memory file (counts and
+    line forms only)."""
+    from .passes.explainback import load
+    from .passes.history import decide, learn as read_folders, learn_repos, line, review
     a = argparse.ArgumentParser(prog="codelens learn", description="Read what past fixes and features did, from git history, into "
-                                "~/.codelens/learned.json. Only counts and line forms are kept; no code and no commit messages.")
+                                "~/.codelens/learned.json, after checking it. Only counts and line forms are kept; no code and no "
+                                "commit messages.")
     a.add_argument("folders", nargs="*", help="repository folders on this machine")
-    a.add_argument("--org", help="every repository of a GitHub organization or user you can read (needs the gh CLI, signed in)")
-    a.add_argument("--limit", type=int, default=5000, help="at most this many repositories of the organization")
+    a.add_argument("--repo", nargs="+", metavar="OWNER/NAME", help="GitHub repositories to clone shallow, read and delete, each named "
+                   "(needs the gh CLI, signed in); for one with no copy on this machine")
     a.add_argument("--commits", type=int, default=3000, help="the last this many commits of each repository")
     a.add_argument("--again", action="store_true", help="read repositories again even if nothing was pushed since the last read")
+    a.add_argument("--dry", action="store_true", help="read and check, but write nothing: see what would be added")
+    a.add_argument("--review", action="store_true", help="show what the memory holds, what was held back and why, and the held-out test")
+    a.add_argument("--accept", nargs="+", metavar="NAME", help="let held repositories in (owner/name, as --review lists them)")
+    a.add_argument("--drop", nargs="+", metavar="NAME", help="take repositories out of the memory and never read them again")
     args = a.parse_args(argv)
-    if not args.folders and not args.org:
-        a.error("give folders, or --org NAME")
+    if args.accept or args.drop:
+        for nm, what in {**(decide(args.accept, "in") if args.accept else {}), **(decide(args.drop, "dropped") if args.drop else {})}.items():
+            print(f"{nm}: {what}")
+        return show_review(review(load()))
+    if args.review:
+        return show_review(review(load()))
+    if not args.folders and not args.repo:
+        a.error("give folders, --repo OWNER/NAME, --review, --accept or --drop")
+    say = (lambda m: print(m, flush=True))
+    real, tmp = os.environ.get("CODELENS_HOME"), None
+    if args.dry:                       # a copy of the memory, so each repository is checked against the ones before it
+        import shutil
+        import tempfile
+        from .passes.explainback import home
+        tmp = tempfile.mkdtemp(prefix="codelens-dry-")
+        if (home() / "learned.json").exists():
+            shutil.copy(home() / "learned.json", tmp)
+        os.environ["CODELENS_HOME"] = tmp
+    try:
+        if args.folders:
+            read_folders(args.folders, args.commits, say=lambda row: say(f"{row['repo']}: {line(row)}"))
+        if args.repo:
+            learn_repos(args.repo, args.commits, args.again, say=say)
+        show_review(review(load()), repos=args.dry)
+    except RuntimeError as e:
+        print(e)
+        return 1
+    finally:
+        if tmp:
+            os.environ.pop("CODELENS_HOME", None)
+            if real is not None:
+                os.environ["CODELENS_HOME"] = real
+            shutil.rmtree(tmp, ignore_errors=True)
+            print("Dry run: your memory file was not changed.")
 
-    def show(row):
-        print(row.get("repo"), row.get("error") or f"{row['kinds']}; fixes touched most: {row['top']}")
-        for rc in row.get("recipes") or []:
-            print(f"  features change {rc['roles']} ({rc['share']:.0%})")
-        for sym, top in (row.get("by_symptom") or {}).items():
-            print(f"  {sym}: {top}")
-    for row in read_folders(args.folders, args.commits) if args.folders else []:
-        show(row)
-    if args.org:
-        try:
-            learn_org(args.org, args.commits, args.limit, args.again, say=lambda m: print(m, flush=True))
-        except RuntimeError as e:
-            print(e)
-            return 1
+
+def show_review(rv, repos=True):
+    """Print what learn kept and why."""
+    if repos:
+        by = {}
+        for nm, r in rv["repos"].items():
+            by.setdefault(r.get("status") or "old (read again)", []).append(nm)
+        for st in ("in", "held", "skipped", "dropped", "old (read again)"):
+            for nm in by.get(st, []):
+                r = rv["repos"][nm]
+                k = r.get("kinds") or {}
+                extra = "; ".join(r.get("why") or [])
+                fit = f"; held-out fit {r['fit']:+.2f} bits" if r.get("fit") is not None else ""
+                print(f"{st:8} {nm}: fix {k.get('fix', 0)}, feature {k.get('feature', 0)}{fit}{'; ' + extra if extra else ''}")
+    g = rv.get("guesses") or {}
+    for kind, (right, of) in g.items():
+        if of:
+            print(f"Words guessed {kind} on {of} labelled commits; the label agreed {right} times ({right / of:.0%}).")
+    sy = (rv.get("validation") or {}).get("symptoms") or {}
+    if sy:
+        print(f"Held-out test, each repository against the other {max(0, (rv['validation'].get('repos') or 1) - 1)}: does knowing the symptom "
+              "predict the kinds of line a fix changed?")
+        for s, e in sorted(sy.items(), key=lambda kv: -kv[1]["n"]):
+            print(f"  {s:8} {'used' if e['ok'] else 'not used':8} {e['gain']:+.2f} bits a lever, held in {e['won']} of {e['won'] + e['lost']} "
+                  f"repositories; top 3 levers covered {e['top3']:.0%} (no symptom: {e['base3']:.0%}), {e['n']} levers tested")
 
 
 def main():
