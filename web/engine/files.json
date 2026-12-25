@@ -1,5 +1,5 @@
 {
- "version": "2cbb39374e66",
+ "version": "0b9a66cfe4ce",
  "files": [
   "codelens/__init__.py",
   "codelens/api.py",
@@ -31,6 +31,7 @@
   "codelens/lenses/weblibs.py",
   "codelens/passes/__init__.py",
   "codelens/passes/ask.py",
+  "codelens/passes/bodies.py",
   "codelens/passes/change.py",
   "codelens/passes/concepts.py",
   "codelens/passes/context.py",

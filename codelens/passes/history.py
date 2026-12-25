@@ -17,15 +17,17 @@ Where it shows:
 """
 from __future__ import annotations
 
+import functools
 import re
 import shutil
 import subprocess
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
 FIX = re.compile(r"\b(fix|fixe[sd]|bug|hotfix|regress|crash|hang|stuck|freez|memory leak|race condition|deadlock|timeout|timed out|too slow|slow (?:load|start|down)|"
                  r"speed(?:s|ing)? up|faster|perf|latenc|stale|broken|fail|wrong|incorrect|cheaper|(?:cut|reduce|lower|trim|save)s? (?:\w+ ){0,2}(?:cost|token|spend))\w*", re.I)
-CODE = re.compile(r"\.(py|ts|tsx|js|jsx|mjs|go|rs|java|kt|rb|php|cs)$")
+CODE = re.compile(r"\.(py|ts|mts|tsx|js|jsx|mjs|cjs|go|rs|java|kt|rb|php|cs|c|h)$")   # C was left out: redis gave no moves
 COMMENT = ("//", "#", "*", "/*", "<!--", '"""', "'''")
 MAX_FILES = 25                       # the pure-Python reader only (no git program): a bigger commit is left out there
 MAX_LINES = 400
@@ -193,14 +195,73 @@ def subject_symptoms(subject: str) -> list:
     return out
 
 
+# A fix told by its words alone, for commits with no fix: label. Each rule was kept only where commits labelled fix:/feat:
+# agreed with it at least nine times in ten, and the whole was checked blind on repositories that label nothing (tokio,
+# grpc-go, netty, ruff, httpx): of the commits it called fixes, 77% and 87% on two fresh samples really fixed the program,
+# against 55% and 77% for the looser words it replaces.
+FIX_RULES = {
+    "fix word": r"^(?:fix|fixes|fixed|fixing|hotfix|bugfix)\b(?!-)|\b(?:fix|fixes|fixed)\b(?!-)",
+    "bug": r"\bbugs?\b|\bbugfix\b|\bregress(?:ion|ions|ed)?\b",
+    "leak": r"\b(?:memory |resource |fd |socket |connection )?leak(?:s|ed|ing)?\b",
+    "no longer": r"\bno longer\b",
+    "don't harm": r"(?:\bdo not|n't|\bnever|\bstop(?:s|ped)?|\bavoid(?:s|ed|ing)?|\bprevent(?:s|ed|ing)?)\b(?: [\w'-]+){0,3} (?:crash\w*|panic\w*|throw\w*|hang\w*|"
+                  r"fail\w*|los[ei]\w*|lost|reset\w*|drop\w*|leak\w*|block\w*|overflow\w*|corrupt\w*|break\w*|error\w*|duplicat\w*|double\w*|skip\w*|ignor\w*|"
+                  r"truncat\w*|swallow\w*|miss\w*)\b",
+    "handle null": r"\bhandle[sd]? (?:a |an |the )?(?:null|nil|none|undefined|empty|missing|zero|negative|nan|invalid|unknown|edge)\b",
+    "make work": r"\bmake[s]? (?:\S+ ){1,4}work\b|\bwork(?:s)? (?:again|correctly|properly)\b",
+    "correctly": r"\b(?:correctly|properly)\b",
+    "ensure": r"^ensure\b",
+}
+_FIX = {k: re.compile(v) for k, v in FIX_RULES.items()}
+# tests, docs, the build, the tooling and releases: what such a commit fixed is not the program, whatever broke there
+NOT_PROGRAM = re.compile(r"\b(?:typos?|spelling|grammar|lint\w*|clippy|flake8|mypy|eslint|prettier|warnings?|formatting|format|docs?|documentation|"
+                         r"docstrings?|comments?|readme|changelog|examples?|tests?|testing|testsuite|test-suite|testdata|interop|kokoro|ci|workflows?|"
+                         r"benchmarks?|benches|deps|dependenc\w+|licen[cs]es?|staging|staged|revapi|maven|gradle|pom|publish\w*|packaging|pyright|pylint|"
+                         r"circleci|travis|appveyor|editorconfig|changesets?|cargo\.toml|docsrs|msrv|toolchain|"
+                         r"type[- ]?check\w*|godoc|javadoc|rustdoc|doc-cfg)\b|"
+                         r"\bbuilds? (?:errors?|failures?|fail\w*|break\w*|scripts?|system|config\w*|warnings?|on)\b|\bfix(?:es|ed)? (?:the )?(?:build|compil\w+)\b|"
+                         r"^build\b|\bcompil(?:e|ation) (?:errors?|warnings?|failures?)\b|\b(?:broken|dead|doc) links?\b|\bversion number\b|"
+                         r"\brelease (?:notes|process|scripts?|workflow)\b|_tests?\b|\btest_|_bench\w*|^(?:upgrade|bump|revert)s?\b|^typing\b|"
+                         r"^update (?:to|\w+ to) v?\d|\bupdate to\b")
+TEST_NAME = re.compile(r"[a-z0-9]Tests?\b|[a-z0-9]Benchmarks?\b|\bTest[A-Z0-9_]\w*|\bBenchmark[A-Z]\w*")
+
+
+def fix_words(subject: str) -> bool:
+    """Whether a subject's words alone say the commit fixed the program (a bug, a crash, a leak, a slowdown), strictly:
+    any word of tests, docs, the build or a release says no, whatever else the subject says."""
+    whole = re.sub(r"\s*\(#\d+\)(?:\s*\(#\d+\))*\s*$", "", subject or "")
+    bare = re.sub(r"^\[[^\]]{1,24}\]\s*", "", whole)          # "[ty] Revert ...": a tag in brackets says nothing of the kind
+    if NOT_PROGRAM.search(whole.lower()) or NOT_PROGRAM.search(bare.lower()) or TEST_NAME.search(whole):
+        return False
+    m = CONV.match(bare)
+    low = (bare[m.end():] if m else bare).strip().lower()
+    if any(rx.search(low) for rx in _FIX.values()):
+        return True
+    # a strong cue (crash, hang, wrong); "error", a stale copy or a cost alone can be a feature
+    return bool(set(subject_cues(low)) - QUIET - {"duplicate", "stale", "cost"})
+
+
+def symptoms_of(subject: str, ev: str = "") -> list:
+    """What went wrong: what the subject names (subject_symptoms), or, where it names nothing, what the body's evidence
+    names among the symptoms bodies are trusted for (bodies.py)."""
+    got = subject_symptoms(subject)
+    if got or not ev:
+        return got
+    from .bodies import body_symptoms
+    return body_symptoms(ev, subject)
+
+
+@functools.lru_cache(maxsize=1)
 def _labels():
+    """Changes when the labeler does (subjects, fix words, bodies): links counted under other labels are counted again."""
     import hashlib
     import json
-    pats = [SUBJECT_CUES, NOT_RUNTIME.pattern, ADDS_ERROR.pattern, sorted(QUIET), TELLS.pattern, TELLS_ERROR.pattern, MEASURES.pattern]
+
+    from .bodies import version
+    pats = [version(), SUBJECT_CUES, NOT_RUNTIME.pattern, ADDS_ERROR.pattern, sorted(QUIET), TELLS.pattern, TELLS_ERROR.pattern, MEASURES.pattern,
+            FIX_RULES, NOT_PROGRAM.pattern, TEST_NAME.pattern]
     return hashlib.sha1(json.dumps(pats, sort_keys=True).encode()).hexdigest()[:8]
 
-
-LABELS = _labels()   # changes when the labeler does: links counted under other labels are counted again
 # files nobody wrote by hand: their lines say nothing about a fix
 VENDOR = re.compile(r"(^|/)(vendor|node_modules|dist|third_party|generated|__generated__|\.next|coverage)/|\.min\.(js|css)$|(\.lock|-lock\.json|\.snap)$")
 
@@ -215,15 +276,15 @@ def label_of(subject: str):
 def guess_of(subject: str, shape=None) -> str:
     """fix, feature, refine or change from the words of a subject (a prefix taken off) and, for a plain sentence, the
     diff's shape (born: new functions, plus and minus: lines added and taken out)."""
+    if fix_words(subject):
+        return "fix"
     m = CONV.match(subject)
     if m:                                       # a scope ("admin: add a person"): the words after it say the kind
         subject = subject[m.end():]
-    if FIX.search(subject):
-        return "fix"
     if REFINE.search(subject):
         return "refine"
-    if BEHAVIOUR.search(subject):
-        return "fix"
+    if FIX.search(subject) or BEHAVIOUR.search(subject):
+        return "change"                         # sounds like a fix, but not surely one: counted as neither fix nor feature
     if FEATURE.search(subject):
         return "feature"
     if shape:
@@ -274,7 +335,7 @@ def role(path: str) -> str:
         return "config"
     if low.endswith((".tsx", ".jsx", ".vue", ".svelte", ".html", ".css")) or re.search(r"(^|/)(components?|screens?|pages?|views?|ui)/", low):
         return "screen"
-    if re.search(r"(^|/)(routers?|routes?|server|handlers?|controllers?|endpoints?|backend)/", low) or low.endswith((".py", ".go", ".rb", ".java", ".rs")):
+    if re.search(r"(^|/)(routers?|routes?|server|handlers?|controllers?|endpoints?|backend)/", low) or low.endswith((".py", ".go", ".rb", ".java", ".rs", ".c", ".h")):
         return "server"
     if CODE.search(low):
         return "client"
@@ -315,8 +376,7 @@ def names(root, n=3000, paths=None, relative=True):
         return None
     out = []
     for block in text.split("\x1e")[1:]:
-        head, _, body = block.partition("\n")
-        sha, date, author, subj = (head.split("\x1f") + ["", "", "", ""])[:4]
+        sha, date, author, subj, msg, body = _split(block)
         st = {}
         for ln in body.split("\n"):
             k, _, f = ln.partition("\t")
@@ -334,7 +394,8 @@ def _git_log(root, how, args, relative):
     git = shutil.which("git")
     if not git:
         return None
-    cmd = [git, "-C", str(root), "log", "--format=%x1e%H%x1f%ad%x1f%an%x1f%s", "--date=short", "--no-color", *how] + (["--relative"] if relative else [])
+    cmd = [git, "-C", str(root), "log", "--format=%x1e%H%x1f%ad%x1f%an%x1f%s%x1f%b%x1d", "--date=short", "--no-color", *how]
+    cmd += ["--relative"] if relative else []
     cmd += args
     try:
         run = subprocess.run(cmd, capture_output=True, timeout=900)
@@ -343,14 +404,21 @@ def _git_log(root, how, args, relative):
     return run.stdout.decode("utf-8", "replace") if run.returncode == 0 else None
 
 
+def _split(block):
+    """One commit of _git_log's output: sha, date, author, subject, message body, and the rest (its diff or files)."""
+    head, _, rest = block.partition("\x1d")
+    sha, date, author, subj, msg = (head.split("\x1f") + [""] * 5)[:5]
+    return sha, date, author, subj.strip(), msg.strip(), rest
+
+
 def _parse(text):
     """Commits from `git log -p -U0` output in the format above."""
     from .ask import COMPILED
+    from .bodies import evidence
     from .explainback import shape
     out = []
     for block in text.split("\x1e")[1:]:
-        head, _, body = block.partition("\n")
-        sha, date, author, subj = (head.split("\x1f") + ["", "", "", ""])[:4]
+        sha, date, author, subj, msg, body = _split(block)
         allf, files, lens, shown, targets, path, status = [], [], Counter(), [], Counter(), None, {}
         plus = minus = born = 0
         took, put = {}, set()                      # forms of lever lines taken out, and of lines put in
@@ -404,11 +472,12 @@ def _parse(text):
             continue
         label, guess, why = label_of(subj), guess_of(subj, (born, plus, minus)), noise_of(author, subj)
         kind = "noise" if why else label or guess
+        ev = evidence(msg) if kind != "noise" else ""
         gone = [f"{l}|{f}" for f, l in took.items() if f not in put][:20]     # changed, not just edited (timeout=10 -> 30 keeps its form)
         out.append({"sha": sha, "date": date, "subject": subj[:160], "kind": kind, "label": label, "guess": guess, "why": why,
                     "files": files[:12], "status": status,
                     "roles": sorted({role(f) for f in allf} - {"other"}), "targets": [t for t, _ in targets.most_common(8)],
-                    "symptoms": subject_symptoms(subj), "lenses": dict(lens.most_common()), "lines": shown, "gone": gone})
+                    "symptoms": symptoms_of(subj, ev), "body": ev, "lenses": dict(lens.most_common()), "lines": shown, "gone": gone})
     return drop_reverted(out)
 
 
@@ -614,7 +683,7 @@ def summarize(every):
     rows = [x for x in every if x["kind"] != "noise"]
     out = {"commits_read": len(rows), "kinds": dict(Counter(x["kind"] for x in rows)),
            "noise": dict(Counter(x.get("why") or "noise" for x in every if x["kind"] == "noise")),
-           "guesses": {}, "sketch": sketch(every),
+           "guesses": {}, "labels": dict(Counter(x["label"] for x in rows if x.get("label"))), "sketch": sketch(every),
            "fix": {"label": _fixes([]), "guess": _fixes([])}, "feature": {"label": _feats([]), "guess": _feats([])}}
     for x in rows:                                 # how often the words alone guess what the label says
         if x.get("label") in ("fix", "feature", "refine") and x.get("guess") in ("fix", "feature"):
@@ -651,9 +720,10 @@ def _fixes(rows):
 
 
 def _compact(rows):
-    """Each commit read for moves as [symptoms, functions changed, [[move number, functions that made it], ...], subject],
-    with the move names once: what the shuffle test needs (move_links), and the subject so a better labeler can count
-    the same commits again without reading the repository (_relabel). No code."""
+    """Each commit read for moves as [symptoms, functions changed, [[move number, functions that made it], ...], subject,
+    evidence], with the move names once: what the shuffle test needs (move_links), and the subject and the cleaned body
+    (bodies.evidence) so a better labeler can count the same commits again without reading the repository (_relabel).
+    No code."""
     names, idx, out = [], {}, []
     seen = Counter()
     for x in rows:
@@ -669,7 +739,7 @@ def _compact(rows):
                 idx[m] = len(names)
                 names.append(m)
             ms.append([idx[m], c])
-        out.append([x.get("symptoms") or [], x.get("funcs", 0), ms, (x.get("subject") or "")[:120]])
+        out.append([x.get("symptoms") or [], x.get("funcs", 0), ms, (x.get("subject") or "")[:120], x.get("body") or ""])
     return {"moves": names, "rows": out}
 
 
@@ -709,11 +779,15 @@ def judge(h: dict, name: str, rep: dict):
 
 def trusted(r: dict, pool: dict) -> dict:
     """Whether a repository's guessed kinds count, per kind: when its labels confirm its own guesses often enough, or,
-    with too few labels to tell, when every other repository's labels confirm them. Returns {kind: (yes, right, of)}."""
+    with too few labels to tell, when every other repository's labels confirm them. Returns {kind: (yes, right, of)}.
+    Its own labels decide only when it labels both that kind and others: a history labelled only chore: can never
+    confirm a fix guess, and one labelled only fix: always would."""
     out = {}
+    labels = r.get("labels") or {}
     for kind in ("fix", "feature"):
         right, of = (r.get("guesses") or {}).get(kind, [0, 0])
-        if of < MIN_CHECK:
+        both = labels.get(kind, 0) >= MIN_CHECK and sum(v for k, v in labels.items() if k != kind) >= MIN_CHECK
+        if of < MIN_CHECK or not both:
             right, of = pool.get(kind, [0, 0])
         out[kind] = (of >= MIN_CHECK and right / of >= MIN_RIGHT, right, of)
     return out
@@ -806,8 +880,9 @@ NOT_A_MOVE = {"added function", "removed function"}   # counted per file, not pe
 
 
 def _relabel(syms, sub):
-    """A row's symptoms from its kept subject under today's labeler; rows read before subjects were kept keep theirs."""
-    return subject_symptoms(sub[0]) if sub and sub[0] else syms
+    """A row's symptoms from its kept subject and evidence under today's labeler; rows read before subjects were kept
+    keep theirs."""
+    return symptoms_of(sub[0], sub[1] if len(sub) > 1 else "") if sub and sub[0] else syms
 
 
 def _fix_rows(r):
@@ -971,7 +1046,7 @@ def _key(inn, *extra):
     import hashlib
     import json
     return hashlib.sha1(json.dumps([sorted([n, r.get("commits_read"), (r.get("weight") or {}).get("fix"), r.get("uses")]
-                                           for n, r in inn.items()), [SHUFFLES, CALIBRATE, LINK_RATIO, MIN_LINK_FUNCS, MIN_K, FDR, "decoys", LABELS],
+                                           for n, r in inn.items()), [SHUFFLES, CALIBRATE, LINK_RATIO, MIN_LINK_FUNCS, MIN_K, FDR, "decoys", _labels()],
                                     *extra], default=str).encode()).hexdigest()[:12]
 
 
@@ -1278,7 +1353,24 @@ def learn(folders, n=3000, dry=False, say=None):
     return out
 
 
-def learn_repos(names, n=3000, again=False, say=print, dry=False):
+GONE = re.compile(r"Could not resolve to a Repository|not found|404", re.I)   # the repository is not there: trying again won't help
+
+
+def _retry(cmd, timeout, tries=3, wait=20, before=None):
+    """A command over the network, tried again after a longer pause each time it fails: a dropped connection must not
+    leave a repository out of a run. Not when the answer says the repository is not there. `before` runs before each
+    try (to clear what a failed clone left). `cmd` may be a function of the try's number."""
+    for k in range(tries):
+        if before:
+            before()
+        r = subprocess.run(cmd(k) if callable(cmd) else cmd, capture_output=True, timeout=timeout)
+        if r.returncode == 0 or k == tries - 1 or GONE.search(r.stderr.decode("utf-8", "replace")):
+            return r
+        time.sleep(wait * (k + 1))
+    return r
+
+
+def learn_repos(names, n=3000, again=False, say=print, dry=False, wait=20):
     """Only the repositories named (owner/name), one at a time: a shallow bare clone of the last n commits of every branch
     into a temporary folder, read and checked, then deleted. Only the counts of what passes stay, in the memory file. A
     repository read before and not pushed to since is skipped (unless `again`). Never a whole organization: name each."""
@@ -1289,12 +1381,14 @@ def learn_repos(names, n=3000, again=False, say=print, dry=False):
     if not gh:
         raise RuntimeError("Reading a GitHub repository needs the GitHub CLI: install it (https://cli.github.com) and run `gh auth login`.")
     seen = (load().get("history") or {}).get("repos") or {}
-    done = []
+    done, failed = [], []
     for i, want in enumerate(names, 1):
         tag = f"[{i}/{len(names)}] {want}"
-        v = subprocess.run([gh, "repo", "view", want, "--json", "nameWithOwner,pushedAt"], capture_output=True, timeout=120)
+        v = _retry([gh, "repo", "view", want, "--json", "nameWithOwner,pushedAt"], 120, wait=wait)
         if v.returncode != 0:
-            say(f"{tag}: not found ({v.stderr.decode('utf-8', 'replace').strip()[:120]})")
+            err = v.stderr.decode("utf-8", "replace").strip()
+            say(f"{tag}: {'not found' if GONE.search(err) else 'could not reach it'} ({err[:120]})")
+            failed += [] if GONE.search(err) else [want]
             continue
         info = json.loads(v.stdout)
         name, pushed = info["nameWithOwner"].lower(), info.get("pushedAt") or ""
@@ -1308,10 +1402,13 @@ def learn_repos(names, n=3000, again=False, say=print, dry=False):
         tmp = Path(tempfile.mkdtemp(prefix="codelens-learn-"))
         try:
             dest = tmp / "repo.git"
-            r = subprocess.run([gh, "repo", "clone", name, str(dest), "--", "--bare", "--quiet", "--no-tags", f"--depth={n}",
-                                "--no-single-branch"], capture_output=True, timeout=1800)   # every branch, as a local read sees
+            r = _retry(lambda k: [gh, "repo", "clone", name, str(dest), "--", "--bare", "--quiet", "--no-tags", f"--depth={n}",
+                                  "--no-single-branch"] + (["-c", "http.version=HTTP/1.1"] if k else []),
+                       1800, wait=wait, before=lambda: remove(dest))   # every branch, as a local read sees; tried again over
+            # HTTP/1.1, which a large repository needed when HTTP/2 streams kept being cancelled
             if r.returncode != 0:
                 say(f"{tag}: could not clone ({r.stderr.decode('utf-8', 'replace').strip()[:120]})")
+                failed.append(want)
                 continue
             got = learn_dir(dest, name, n, relative=False, extra={"pushed": pushed}, dry=dry)
             if got:
@@ -1321,6 +1418,9 @@ def learn_repos(names, n=3000, again=False, say=print, dry=False):
             say(f"{tag}: took too long, left out")
         finally:
             remove(tmp)
+    if failed:
+        say(f"Not read, the connection failed {len(failed)} time(s) over: {' '.join(failed)}. What the memory held for them "
+            "before is kept; run again with just these to read them.")
     return done
 
 

@@ -152,6 +152,19 @@ class HistoryTest(unittest.TestCase):
         self.assertIn("added option timeout to get()", fix["moves"])
         self.assertIn("moves", big)                              # others are read too, to compare against
 
+    def test_a_commit_body_is_read_kept_and_labelled(self):
+        from codelens.passes.history import mine_git
+        r = self.root
+        (r / "report.py").write_text("import requests\n\ndef load():\n    return requests.get('http://x', timeout=10).json()\n")
+        run(r, "commit", "-qam", "Fix report totals", "-m", "The report showed the wrong total when a row was empty.\n\nSigned-off-by: t <t@example.com>")
+        got = next(x for x in mine_git(self.root, 10) if x["subject"] == "Fix report totals")
+        self.assertEqual(got["symptoms"], [])                    # bodies are kept, not yet trusted for a symptom
+        self.assertEqual(got["body"], "The report showed the wrong total when a row was empty.")
+        from codelens.passes import bodies
+        with mock.patch.object(bodies, "TRUSTED", ("wrong",)):
+            got = next(x for x in mine_git(self.root, 10) if x["subject"] == "Fix report totals")
+        self.assertEqual(got["symptoms"], ["wrong"])
+
     def test_specific_forms(self):
         from codelens.passes.history import specific
         self.assertTrue(specific("swallow|x.catch(() => null)"))
@@ -335,6 +348,23 @@ def moves_repo(name, timeout_in_fails=0, n=200):
 
 
 class FixMovesTest(unittest.TestCase):
+    def test_a_dropped_connection_is_tried_again_and_a_missing_repository_is_not(self):
+        from codelens.passes import history
+        drop = subprocess.CompletedProcess([], 128, b"", b"error: RPC failed; curl 56 Recv failure: Connection was reset")
+        gone = subprocess.CompletedProcess([], 1, b"", b"GraphQL: Could not resolve to a Repository with the name 'a/x'.")
+        ok = subprocess.CompletedProcess([], 0, b"{}", b"")
+        cleared = []
+        with mock.patch.object(history.subprocess, "run", side_effect=[drop, drop, ok]) as run:
+            r = history._retry(["gh"], 10, wait=0, before=lambda: cleared.append(1))
+        self.assertEqual((r.returncode, run.call_count, len(cleared)), (0, 3, 3))   # what a failed try left is cleared each time
+        with mock.patch.object(history.subprocess, "run", side_effect=[gone, ok]) as run:
+            self.assertEqual((history._retry(["gh"], 10, wait=0).returncode, run.call_count), (1, 1))
+        with mock.patch.object(history.subprocess, "run", side_effect=[drop] * 3) as run:
+            self.assertEqual((history._retry(["gh"], 10, wait=0).returncode, run.call_count), (128, 3))
+        with mock.patch.object(history.subprocess, "run", side_effect=[drop, ok]) as run:   # a later try may ask differently
+            history._retry(lambda k: ["gh"] + (["-c", "http.version=HTTP/1.1"] if k else []), 10, wait=0)
+        self.assertEqual([c.args[0] for c in run.call_args_list], [["gh"], ["gh", "-c", "http.version=HTTP/1.1"]])
+
     def test_a_link_counts_when_it_holds_in_two_repositories(self):
         from codelens.passes.history import moves_for, rebuild
         one = {"repos": {"a/x": moves_repo("a")}}
@@ -448,17 +478,75 @@ class FixMovesTest(unittest.TestCase):
         from codelens.passes import history as h
         c = h._compact([{"subject": "fix: request hangs on retry", "symptoms": ["wrong"], "funcs": 3, "moves": {"added timeout": 2}},
                         {"subject": "fix: crash on empty body", "symptoms": [], "funcs": 2, "moves": {"added timeout": 1}}])
-        self.assertEqual([len(x) for x in c["rows"]], [4, 4])
+        self.assertEqual([len(x) for x in c["rows"]], [5, 5])
         r = {"fix": {"label": {"commits": c}}, "uses": {}}
         self.assertEqual([x[0] for x in h._fix_rows(r)], [["hangs"], ["fails"]])
+        c["rows"][1][3] = "Fix header parsing"                                  # the subject names nothing: the body is read
+        c["rows"][1][4] = "The parser returned the wrong value when the header had a trailing space."
+        self.assertEqual([x[0] for x in h._fix_rows(r)], [["hangs"], []])      # nothing trusted from bodies yet
+        from codelens.passes import bodies
+        with mock.patch.object(bodies, "TRUSTED", ("wrong",)):                 # once a labeler is: counted again, no re-read
+            self.assertEqual([x[0] for x in h._fix_rows(r)], [["hangs"], ["wrong"]])
+            c["rows"][1][4] = "The request fails when the header has a trailing space."   # only what is trusted
+            self.assertEqual([x[0] for x in h._fix_rows(r)], [["hangs"], []])
         c["rows"] = [x[:3] for x in c["rows"]]   # read before subjects were kept: its own labels stand
         self.assertEqual([x[0] for x in h._fix_rows(r)], [["wrong"], []])
+
+    def test_a_body_says_what_went_wrong_where_the_subject_does_not(self):
+        from codelens.passes import bodies
+        from codelens.passes.bodies import body_symptoms, evidence
+        self.assertEqual(bodies.TRUSTED, ())                                        # read and kept, not yet counted
+        patcher = mock.patch.object(bodies, "TRUSTED", ("wrong",))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        netty = ("Motivation:\n\nWhen the header had a trailing space the parser returned the wrong value.\n\nModifications:\n\n"
+                 "- the result was wrong before; trim the header first\n\nResult:\n\nFixes #123\n\nSigned-off-by: A Person <a@example.com>")
+        ev = evidence(netty)
+        self.assertNotIn("Modifications", ev)
+        self.assertNotIn("Signed-off-by", ev)
+        self.assertEqual(body_symptoms(ev, "Fix header parsing"), ["wrong"])
+        for subject in ("docs: fix header parsing", "Fixes a javadoc for the header parser", "Fix HeaderParserTest"):
+            self.assertEqual(body_symptoms(ev, subject), [], subject)                # not the program: the body is not read
+        for body in ("The new test returns the wrong value without the fix.",       # a test's verdict
+                     "Does it return the wrong value here?",                          # a question
+                     "```\nassert parse(h) == wrong\n```"):                           # code
+            self.assertEqual(body_symptoms(evidence(body), "Fix header parsing"), [], body)
 
     def test_a_move_every_fix_makes_is_no_link(self):
         from codelens.passes.history import rebuild
         h = {"repos": {k: moves_repo(k[0], timeout_in_fails=200) for k in ("a/x", "b/x", "c/x")}}
         rebuild(h)
         self.assertFalse(((h["move_links"].get("hangs") or {}).get("added option timeout to get()") or {}).get("ok", False))
+
+
+    def test_a_fix_is_guessed_from_words_only_where_it_fixed_the_program(self):
+        from codelens.passes.history import guess_of
+        fixes = ["rt: fix panic when a task is aborted twice (#123)", "Fix race in the event loop", "a drag no longer resets the map",
+                 "handle empty address lists correctly", "Don't leak pool slots on an unrelated error", "Speed up base64 encoding"]
+        not_fixes = ["xds: Fix TestClientBackoffAfterRecvError (#3815)", "binarylog: fix racy TestClientCancel", "Fix typos (#12336)",
+                     "net: fix docs for recv_buffer_size", "Fix deprecated circleci image", "Fix compilation on Mac OS",
+                     "Update to log4j 2.15.0 to fix security issue", "[ty] Revert the intersection optimization",
+                     "Report cost tiers with soft caps", "benchmark: fix segfault in benchmark code"]
+        self.assertEqual([s for s in fixes if guess_of(s) != "fix"], [])
+        self.assertEqual([s for s in not_fixes if guess_of(s) == "fix"], [])
+
+    def test_a_history_labelled_only_with_chores_does_not_veto_its_fix_guesses(self):
+        from codelens.passes.history import trusted
+        pool = {"fix": [88, 100], "feature": [0, 0]}
+        self.assertTrue(trusted({"guesses": {"fix": [0, 11]}, "labels": {"refine": 40}}, pool)["fix"][0])     # chores only: the pool decides
+        self.assertFalse(trusted({"guesses": {"fix": [11, 11]}, "labels": {"fix": 40}}, {"fix": [1, 100]})["fix"][0])  # fixes only: so does it
+        self.assertFalse(trusted({"guesses": {"fix": [2, 11]}, "labels": {"fix": 30, "refine": 40}}, pool)["fix"][0])  # its own labels say no
+
+    def test_c_files_are_code_and_functions_returning_pointers_are_read(self):
+        from codelens.passes.history import CODE
+        from codelens.passes.moves import functions, grammar, per_function
+        self.assertTrue(CODE.search("src/t_list.c") and CODE.search("src/server.h"))
+        if grammar(".c") is None:
+            self.skipTest("tree_sitter_c is not installed")
+        a = b"static char *dup(const char *s) { return strdup(s); }\nvoid **grow(void **p, int n) { return realloc(p, n); }\n"
+        b = b"static char *dup(const char *s) { if (!s) return NULL; return strdup(s); }\nvoid **grow(void **p, int n) { return realloc(p, n); }\n"
+        self.assertLessEqual({"dup", "grow"}, set(functions(a, ".c")))
+        self.assertIn("added null check", per_function(a, b, ".c")[0])
 
 
 if __name__ == "__main__":

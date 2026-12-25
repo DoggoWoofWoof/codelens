@@ -13,6 +13,11 @@ import shutil
 import subprocess
 from collections import Counter
 
+# a C function by name, also one that returns a pointer (char *name(...), void **name(...))
+C_FUNCS = ["(function_definition declarator: (function_declarator declarator: (identifier) @n)) @f",
+           "(function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @n))) @f",
+           "(function_definition declarator: (pointer_declarator declarator: (pointer_declarator declarator: "
+           "(function_declarator declarator: (identifier) @n)))) @f"]
 # extension -> (grammar module, grammar function, function patterns)
 GRAMMARS = {
     ".py": ("tree_sitter_python", "language", ["(function_definition name: (identifier) @n) @f"]),
@@ -25,7 +30,8 @@ GRAMMARS = {
     ".java": ("tree_sitter_java", "language", ["(method_declaration name: (identifier) @n) @f",
                                               "(constructor_declaration name: (identifier) @n) @f"]),
     ".rs": ("tree_sitter_rust", "language", ["(function_item name: (identifier) @n) @f"]),
-    ".c": ("tree_sitter_c", "language", ["(function_definition declarator: (function_declarator declarator: (identifier) @n)) @f"]),
+    ".c": ("tree_sitter_c", "language", C_FUNCS),
+    ".h": ("tree_sitter_c", "language", C_FUNCS),     # headers hold static inline functions
 }
 JS_FUNCS = ["(function_declaration name: (identifier) @n) @f",
             "(generator_function_declaration name: (identifier) @n) @f",
