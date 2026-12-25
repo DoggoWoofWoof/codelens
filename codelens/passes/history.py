@@ -1293,12 +1293,13 @@ def moves_for(d: dict, symptoms, k=6, repo=None) -> list:
     links, own = h.get("move_links") or {}, (h.get("era_links") or {}).get(repo or "") or {}
     out, seen = [], set()
     rows = [(s_, m, e) for s_ in symptoms or [] for m, e in (links.get(s_) or {}).items() if e.get("ok")]
-    for s_, m, e in sorted(rows, key=lambda x: (-x[2]["up"], -x[2]["lift"])):
+    # broadest first (a lesson from two repositories of one library says little about another stack), then strongest
+    for s_, m, e in sorted(rows, key=lambda x: (-x[2]["up"], -(x[2].get("zc") or 0), -x[2]["lift"])):
         if m in seen:
             continue
         seen.add(m)
-        out.append({"move": m, "for": s_, "scope": "all", "repos": e["up"], "of": e["up"] + e["down"], "made": e["k"], "funcs": e["n"],
-                    "lift": e["lift"]})
+        out.append({"move": m, "for": s_, "scope": "all", "repos": e["up"], "against": e["down"],
+                    "of": max(e.get("of") or 0, e["up"] + e["down"]), "made": e["k"], "funcs": e["n"], "lift": e["lift"]})
     out = out[:k]
     mine = [(s_, m, e) for s_ in symptoms or [] for m, e in (own.get(s_) or {}).items() if e.get("ok")]
     for s_, m, e in sorted(mine, key=lambda x: -x[2]["lift"])[:k]:

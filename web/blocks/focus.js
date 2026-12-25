@@ -148,12 +148,13 @@ export class FocusView {
     const syms = list => [...new Set(list.map(m => m.for))].join(" and ");
     const move = m => h("li", h("b", m.move),
       h("span.soft.small", ` fixes for ${m.for}: ${m.made} of ${plural(m.funcs, "function")}, ${m.lift}× as often as other fixes` +
-        (m.scope === "repo" ? " here, in both halves of this repository's history" : `; held in ${m.repos} of ${plural(m.of, "repository", "repositories")}`) +
+        (m.scope === "repo" ? " here, in both halves of this repository's history" :
+          `; more often in ${m.repos} of the ${plural(m.of, "repository", "repositories")} with enough fixes to tell, less often in ${m.against || 0}`) +
         (m.here ? `; ${m.here} of the past fixes below made it` : "")),
       m.sites.length ? h("ul.small", m.sites.map(x => h("li", this.at(x.path, x.line), " ", h("code.small", x.text)))) : null);
     if (mv.length) step("What fixes do", [
       across.length ? [h("p", `What past fixes for ${syms(across)} did to the code, more often than other fixes, in at least two of the ${plural(a.learned.repos, "repository", "repositories")} you have read.` +
-        " Counted over the functions they changed. Under each, the places here where it could be made:"),
+        " Counted over the functions they changed" + (mv.some(m => m.sites.length) ? ". Under a move that can be looked for, the places here where it could be made:" : ":")),
         h("ul.f-routes", across.map(move))] : null,
       own.length ? [h("p", `What this repository's own fixes for ${syms(own)} did, more often than its other fixes, in both the older and the newer half of its history:`),
         h("ul.f-routes", own.map(move))] : null],

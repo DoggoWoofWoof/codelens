@@ -388,6 +388,29 @@ class FixMovesTest(unittest.TestCase):
         self.assertEqual([(x["move"], x["scope"]) for x in moves_for(own, ["hangs"], repo="a/x")], [("added option timeout to get()", "repo")])
         self.assertEqual(moves_for(own, ["hangs"], repo="b/x"), [])
 
+    def test_a_removal_is_shown_only_where_the_code_has_the_name(self):
+        import tempfile
+        from pathlib import Path
+        from codelens.passes.ask import general_moves
+
+        def link(up):
+            return {"ok": True, "up": up, "down": 0, "of": up, "k": 20, "n": 400, "lift": 3.0, "zc": 4.0}
+        d = {"history": {"move_links": {"slow": {"removed loop": link(9), "removed call len()": link(4), "removed option dtype": link(2)}}}}
+
+        class P:
+            def __init__(self, root):
+                self.root, self.kept = Path(root), {}
+
+            def once(self, key, make):
+                return self.kept.setdefault(key, make())
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "a.ts").write_text("export function total(xs) { let t = 0; for (const x of xs) t += x.length; return t }\n")
+            (Path(root) / "b.py").write_text("def total(xs):\n    return len(xs)\n")
+            ts = general_moves(P(root), d, {"symptoms": ["slow"], "read": ["a.ts"], "fixed": []})
+            self.assertEqual([m["move"] for m in ts], ["removed loop"])                         # no len() in TypeScript to remove
+            both = general_moves(P(root), d, {"symptoms": ["slow"], "read": ["a.ts", "b.py"], "fixed": []})
+            self.assertEqual([m["move"] for m in both], ["removed loop", "removed call len()"])  # dtype is nowhere
+
     def test_a_move_every_fix_makes_is_no_link(self):
         from codelens.passes.history import rebuild
         h = {"repos": {k: moves_repo(k[0], timeout_in_fails=200) for k in ("a/x", "b/x", "c/x")}}

@@ -419,15 +419,18 @@ MAX_MOVE_FILES = 40     # files of the part asked about that are searched for pl
 def general_moves(p, d, o) -> list:
     """The moves fixes make in every repository learned (history.moves_for), each with the places in the files asked about
     where it could be made, and how many of this repository's own past fixes shown made it. Generic moves come with no
-    places: they are what to look for, not where."""
+    places: they are what to look for, not where. A move that takes out a call or an option is shown only when the files
+    asked about use that name: a fix cannot remove what the code does not have (len() on a TypeScript page)."""
     from .history import moves_for, slug_of
     from .moves import GRAMMARS, sites
-    out = moves_for(d, o["symptoms"], repo=p.once("history:slug", lambda: slug_of(p.root)))
+    out = moves_for(d, o["symptoms"], k=12, repo=p.once("history:slug", lambda: slug_of(p.root)))
     if not out:
         return []
     want = [m["move"] for m in out]
+    named = {m: x[1] or x[2] for m in want for x in [re.match(r"removed (?:call ([\w$]+)\(\)|option (?:[\w$]+\.)?([\w$]+))$", m)] if x}
+    names = tuple(sorted(set(named.values())))
     kept = p.once("moves:sites", dict)
-    found = {m: [] for m in want}
+    found, used = {m: [] for m in want}, set()
     for f in o.get("read") or []:
         ext = f[f.rfind("."):].lower()
         if ext not in GRAMMARS:
@@ -435,12 +438,18 @@ def general_moves(p, d, o) -> list:
         key = (f, tuple(want))
         if key not in kept:
             try:
-                kept[key] = sites((p.root / f).read_bytes(), ext, want)
+                b = (p.root / f).read_bytes()
+                kept[key] = (sites(b, ext, want),
+                             {n for n in names if re.search(rb"(?<![\w$])" + re.escape(n.encode()) + rb"(?![\w$])", b)})
             except (OSError, ValueError, RecursionError):
-                kept[key] = []
-        for s_ in kept[key]:
+                kept[key] = ([], set())
+        got, has = kept[key]
+        used |= has
+        for s_ in got:
             if len(found[s_["move"]]) < 6:
                 found[s_["move"]].append({"path": f, **s_})
+    out = [m for m in out if m["move"] not in named or named[m["move"]] in used]
+    out = [m for m in out if m["scope"] != "repo"][:6] + [m for m in out if m["scope"] == "repo"][:6]
     mine = Counter(m for c in o.get("fixed") or [] for m in c.get("moves") or [])
     return [{**m, "sites": found[m["move"]], "here": mine.get(m["move"], 0)} for m in out]
 
