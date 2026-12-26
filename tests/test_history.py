@@ -365,6 +365,19 @@ class FixMovesTest(unittest.TestCase):
             history._retry(lambda k: ["gh"] + (["-c", "http.version=HTTP/1.1"] if k else []), 10, wait=0)
         self.assertEqual([c.args[0] for c in run.call_args_list], [["gh"], ["gh", "-c", "http.version=HTTP/1.1"]])
 
+    def test_a_cause_names_no_symptom_and_stale_only_what_is_seen(self):
+        from codelens.passes.history import fix_words, subject_symptoms
+        for s in ("Fix race in the event loop", "Avoid race condition in the backend", "Fix off-by-one in the length encoding"):
+            self.assertEqual(subject_symptoms(s), [], s)                     # a cause: what the user saw is not said
+            self.assertTrue(fix_words(s), s)                                 # but it was a fix
+        self.assertEqual(subject_symptoms("fix: race causing a crash on close"), ["fails"])   # the result, where it is said
+        self.assertFalse(fix_words("fix flaky test caused by a race"))
+        for s in ("stop stale effects on unmount", "cancel stale timers", "ignore stale frame callback IDs"):
+            self.assertEqual(subject_symptoms(s), [], s)                     # code that went stale
+        for s in ("answer a new question from stale rows", "don't let a stale cache mask the layout", "fix stale read index",
+                  "the list shows outdated prices", "keep the totals in sync, not out of sync"):
+            self.assertEqual(subject_symptoms(s), ["wrong"], s)              # what someone sees or reads
+
     def test_a_link_counts_when_it_holds_in_two_repositories(self):
         from codelens.passes.history import moves_for, rebuild
         one = {"repos": {"a/x": moves_repo("a")}}

@@ -138,18 +138,25 @@ SUBJECT_CUES = {
     "http": ("fails", r"\b(?:404|500|502|503)\b"),
     # wrong
     "wrong": ("wrong", r"\bwrong(?:ly)?\b|\bincorrect(?:ly)?\b|\binaccura\w+|\berroneous\w*"),
-    "stale": ("wrong", r"\bstale\b|\boutdated\b|\bout of date\b|\bout of sync\b"),
+    # stale only where it names what someone sees or reads: "stale effects", "stale timeouts", "stale callbacks" name code
+    "stale": ("wrong", r"\bstale (?:data|values?|rows?|results?|counts?|totals?|numbers?|figures?|caches?|cached \w+|reads?|"
+                       r"responses?|content|info(?:rmation)?|lists?|pages?|copy|copies|views?|ui|screens?|answers?|prices?|items?|"
+                       r"entries|records?|index \w+)\b|\b(?:show|shows|showed|showing|display\w*|render\w*|return\w*|serv\w*|"
+                       r"read(?:s|ing)?|use[sd]?|using|keep\w*) (?:a |the )?stale\b|\boutdated\b|\bout of date\b|\bout of sync\b"),
     "mismatch": ("wrong", r"\bmismatch(?:es|ed|ing)?\b|\bmis(?:calculat|count|report|label|pars|match|order|align|detect)\w*"),
-    "off by one": ("wrong", r"\boff[- ]by[- ]one\b"),
     "duplicate": ("wrong", r"\bduplicat(?:e|es|ed|ion)\b|\btwice\b|\bdouble[- ](?:count|submit|render|fire|call)\w*"),
     "flicker": ("wrong", r"\bflicker(?:s|ing)?\b|\bjump(?:s|ing|y)\b"),
     "lost": ("wrong", r"\b(?:is|are|was|were|gets?|got|being|not|never|be) lost\b|\blos(?:e|es|ing) (?:data|state|focus|changes|input|messages?|events?)\b|\bdisappear(?:s|ed|ing)?\b|\bvanish(?:es|ed|ing)?\b"),
-    "race": ("wrong", r"\brace(?:[ -]conditions?|s)?\b|\bdata race\b"),
     # cost
     "cost": ("cost", r"\bcosts?\b|\bcostly\b|\bcheaper\b|\bspend(?:ing)?\b"),
     "tokens": ("cost", r"\b(?:fewer|less|reduce[sd]?|reducing|save[sd]?|saving|cut(?:s|ting)?) (?:llm |prompt |input |output )?tokens?\b|\btoken (?:usage|count|budget|cost|spend)s?\b"),
 }
 _SUBJECT = {k: (s_, re.compile(p_)) for k, (s_, p_) in SUBJECT_CUES.items()}
+# words for a cause, not for what went wrong: a race or an off-by-one ended in a crash, a hang, a leak or a wrong value,
+# and the subject seldom says which. Judged blind against the text of the commit: 8 of 30 "race" subjects and 1 of 3
+# "off by one" ones said the program gave a wrong result. They still tell a fix (fix_words), with no symptom.
+CAUSE_CUES = {"race": r"\brace(?:[ -]conditions?|s)?\b|\bdata race\b|\bracy\b", "off by one": r"\boff[- ]by[- ]one\b"}
+_CAUSE = {k: re.compile(p_) for k, p_ in CAUSE_CUES.items()}
 # a fix whose subject is about docs, tests, the build or the tooling: what it fixed was not the program at run time
 NOT_RUNTIME = re.compile(r"\b(?:readme|docs?|documentation|document(?:ed|ing)|docstrings?|typos?|spelling|grammar|changelog|comments?|examples?)\b|"
                          r"^\w*\((?:tests?|ci|docs?|examples?|build|deps|chore)\b|^(?:\w+(?:\([^)]*\))?: )?document\b|\bwpt\b|\bxfails?\b|\bstale[ -]bot\b|\bstale\.ya?ml\b|\bgithub actions?\b|"
@@ -237,7 +244,9 @@ def fix_words(subject: str) -> bool:
     low = (bare[m.end():] if m else bare).strip().lower()
     if any(rx.search(low) for rx in _FIX.values()):
         return True
-    # a strong cue (crash, hang, wrong); "error", a stale copy or a cost alone can be a feature
+    # a strong cue (crash, hang, wrong) or a cause (a race); "error", a stale copy or a cost alone can be a feature
+    if not NOT_RUNTIME.search(low) and any(rx.search(low) for rx in _CAUSE.values()):
+        return True
     return bool(set(subject_cues(low)) - QUIET - {"duplicate", "stale", "cost"})
 
 
@@ -259,7 +268,7 @@ def _labels():
 
     from .bodies import version
     pats = [version(), SUBJECT_CUES, NOT_RUNTIME.pattern, ADDS_ERROR.pattern, sorted(QUIET), TELLS.pattern, TELLS_ERROR.pattern, MEASURES.pattern,
-            FIX_RULES, NOT_PROGRAM.pattern, TEST_NAME.pattern]
+            FIX_RULES, NOT_PROGRAM.pattern, TEST_NAME.pattern, CAUSE_CUES]
     return hashlib.sha1(json.dumps(pats, sort_keys=True).encode()).hexdigest()[:8]
 
 # files nobody wrote by hand: their lines say nothing about a fix
