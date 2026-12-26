@@ -577,6 +577,19 @@ class FixMovesTest(unittest.TestCase):
                      "```\nassert parse(h) == wrong\n```"):                           # code
             self.assertEqual(body_symptoms(evidence(body), "Fix header parsing"), [], body)
 
+    def test_a_body_adds_a_symptom_only_by_the_words_trusted_for_it(self):
+        from codelens.passes.bodies import body_symptoms
+        for body, want in (("The worker crashed with a segfault when the queue was empty.", ["fails"]),
+                           ("A late zlib error could become an uncaught exception.", ["fails"]),
+                           ("The caller's promise hung forever.", ["hangs"]), ("Two boots at once deadlock on the lock.", ["hangs"]),
+                           ("Every chunk was counted twice.", ["wrong"]), ("The next frame is lost silently.", ["wrong"]),
+                           ("Serialization got faster too.", []),                    # a side remark, not what went wrong
+                           ("This also improves performance in such situations.", []),
+                           ("The handler called the wrong method for the reader index.", []),   # a cause
+                           ("It fixes a race condition on stream.read.", []), ("The status leaked pool membership.", []),
+                           ("The request fails when the header has a trailing space.", [])):   # "fails" is not trusted
+            self.assertEqual(body_symptoms(body, "Fix header parsing"), want, body)
+
     def test_a_move_every_fix_makes_is_no_link(self):
         from codelens.passes.history import rebuild
         h = {"repos": {k: moves_repo(k[0], timeout_in_fails=200) for k in ("a/x", "b/x", "c/x")}}

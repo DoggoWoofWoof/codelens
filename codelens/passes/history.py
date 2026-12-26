@@ -322,7 +322,7 @@ def fix_words(subject: str) -> bool:
 
 def symptoms_of(subject: str, ev: str = "") -> list:
     """What went wrong: what the subject names (subject_symptoms), or, where it names nothing, what the body's evidence
-    names among the symptoms bodies are trusted for (bodies.py)."""
+    names by the cues bodies are trusted for (bodies.py)."""
     got = subject_symptoms(subject)
     if got or not ev:
         return got

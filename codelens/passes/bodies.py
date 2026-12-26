@@ -6,23 +6,28 @@ links go, and for a Motivation/Modifications/Result body only Motivation and Res
 run sentence by sentence, with stricter wording for the words bodies use loosely, and a sentence about tests, CI, docs,
 what a message says or an error the fix adds on purpose gives nothing.
 
-No symptom is taken from bodies yet (TRUSTED is empty): the body is read and kept with each row (evidence), so a better
-labeler can count the rows again without reading the repositories again. Measured: judged blind on commits 3,000 and more
-back in ten public repositories, never looked at while the rules were written (30 a symptom), one judge found wrong 77%
-right (subjects, judged the same way: 63%), hangs 59% (87%), fails 47% (47%), slow 19% (83%). A second blind check, 40
-rows the body called wrong mixed with 40 it did not, from 30 repositories: 26 of 40 right (65%), and 15 of the 40 it
-left alone read as wrong too. The misses name a cause, not what the user saw: "called the wrong method", "checked the
-wrong variable", "a race", where the result was a crash, a leak or a stall. And with wrong taken from bodies, fewer move
-links passed the shuffle test (57 across repositories, 43 within one) than without (65 and 45). So it stays off until
-a labeler tells a cause from a result.
+A body adds a symptom only by the cues trusted for it (TRUSTED_CUES), and only where the subject names none. The first
+measurement trusted whole symptoms and failed: judged blind on commits never looked at while the rules were written, one
+judge found wrong 77% right, hangs 59%, fails 47%, slow 19%, and with wrong from bodies fewer move links passed (57
+across repositories against 65). The misses name a cause, not what the user saw ("called the wrong method", "a race"),
+or are side remarks ("also faster", "performance"). Judged again cue by cue, writing down blind what each row named:
+crash, memory errors, an exception, a 500, hang, forever, infinite, deadlock, stuck, unresponsive, twice, lost and stale
+were right 65 of 70 times, and 53 of 57 on rows not seen before; "wrong" 10 of 13 (it is often the cause), race, error,
+leak, mismatch and every slow word half the time or less. With those cues trusted, 303 more fixes carry a symptom (hangs
+146 to 199, fails 674 to 818, wrong 217 to 338) and the shuffle test passes as many links at the same rate of luck (57
+across repositories and 47 within one, against 59 and 42; shuffled copies 5.7 and 4.7, against 5.8 and 4.1).
 """
 import hashlib
 import json
 import re
 
-from .history import ADDS_ERROR, MEASURES, NOT_PROGRAM, NOT_RUNTIME, QUIET, SUBJECT_CUES, TELLS, TELLS_ERROR, TEST_NAME
+from .history import _CUE_NOT, ADDS_ERROR, MEASURES, NOT_PROGRAM, NOT_RUNTIME, QUIET, SUBJECT_CUES, TELLS, TELLS_ERROR, TEST_NAME
 
-TRUSTED = ()             # the symptoms bodies may add: none yet, see the numbers above
+TRUSTED = ()             # the symptoms bodies may add whatever the cue: none, see the numbers above
+# the cues bodies may add a symptom by: the words for a crash, a hang or a wrong result that a body uses the way a
+# subject does. Not slow ("also faster", "performance" are side remarks), not leaks, race, error or mismatch.
+TRUSTED_CUES = frozenset({"crash", "memory", "exception", "http", "hang", "forever", "infinite", "deadlock", "stuck",
+                          "unresponsive", "twice", "lost", "stale"})
 WINDOW = 2000            # characters of cleaned body read and kept: no symptom found in the measurement needed more
 
 # ---- cleaning: what is not prose goes ----
@@ -202,7 +207,7 @@ def _cues_of(sentence: str) -> list:
     low = sentence.lower()
     if _ASK.search(low) or NOT_RUNTIME.search(low) or _FIXES_TEST.search(low) or _TESTY.search(low):
         return []
-    got = [k for k, (_, r) in _BODY.items() if r.search(low)]
+    got = [k for k, (_, r) in _BODY.items() if r.search(_CUE_NOT[k].sub(" ", low) if k in _CUE_NOT else low)]
     if not got:
         return []
     if _TOOLY.search(low) or _TEST_CLAIM.search(low):
@@ -250,18 +255,18 @@ def body_cues(ev: str, subject: str = "") -> list:
 
 
 def body_symptoms(ev: str, subject: str = "") -> list:
-    """The trusted symptoms (TRUSTED) a commit's evidence says its fix addressed, each once."""
+    """The trusted symptoms (TRUSTED, or by a cue in TRUSTED_CUES) a commit's evidence says its fix addressed, each once."""
     out = []
     for k in body_cues(ev, subject):
         y = BODY_CUES[k][0]
-        if y in TRUSTED and y not in out:
+        if (y in TRUSTED or k in TRUSTED_CUES) and y not in out:
             out.append(y)
     return out
 
 
 def version() -> str:
     """Changes when this labeler does (history's label version includes it)."""
-    pats = [BODY_CUES, TRUSTED, WINDOW, SUBJECT_SKIP.pattern, TOOLING_SUBJECT.pattern, REVIEW_SUBJECT.pattern, _TESTY.pattern, _TOOLY.pattern,
+    pats = [BODY_CUES, TRUSTED, sorted(TRUSTED_CUES), WINDOW, SUBJECT_SKIP.pattern, TOOLING_SUBJECT.pattern, REVIEW_SUBJECT.pattern, _TESTY.pattern, _TOOLY.pattern,
             _TEST_CLAIM.pattern, _FIXES_TEST.pattern, _NEG_PERF.pattern, _EG.pattern, sorted(_WEAK), _ASK.pattern, TRAILER.pattern,
             SKIP_SECTION.pattern, TRACE.pattern, BOILER.pattern, SQUASH_NOISE.pattern]
     return hashlib.sha1(json.dumps(pats, sort_keys=True).encode()).hexdigest()[:8]
