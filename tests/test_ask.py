@@ -39,6 +39,12 @@ class AskTests(unittest.TestCase):
         self.assertIn("Anthropic", lib["names"])
         self.assertIn("max_tokens=4000", ask_brief(self.p, "make the reports cheaper"))
 
+    def test_a_leak_question_looks_at_what_is_opened_and_kept(self):
+        o = ask(self.p, "why does memory keep growing in the map")
+        self.assertEqual(o["symptoms"], ["leaks"])
+        self.assertEqual([l["id"] for l in o["levers"]], ["swallow"])    # the levers for leaks that the map has
+        self.assertEqual(ask(self.p, "why does memory keep growing in the reports")["levers"][0]["id"], "cache")
+
     def test_hang_points_at_a_call_with_no_time_limit_and_a_dropped_error(self):
         o = ask(self.p, "why does the report hang forever")
         whys = {(s["path"], s["why"].split()[0]) for s in o["suspects"]}

@@ -67,6 +67,12 @@ LENSES = {
                 r"except[^:\n]*:\s*(pass|return None|return|continue)\s*$|catch\s*(\([^)]*\))?\s*\{\s*\}|\.catch\(\s*\(\)\s*=>\s*(null|undefined|\{\s*\})\s*\)|except Exception|catch\s*\(\s*\w*\s*\)\s*\{\s*(return|console\.)",
                 "An error caught and dropped turns a failure into an empty screen or a spinner that never stops.",
                 "If this failed right now, what would the user see?"),
+    "cleanup": ("What is opened or kept, and where it is let go",
+                r"addEventListener|removeEventListener|setInterval|clearInterval|\bsubscribe\(|unsubscribe|\.close\(|\bfinally\b|\bdefer\b|"
+                r"\.release\(|\.dispose\(|\.destroy\(|\bfree\(|WeakMap|WeakRef|\.disconnect\(",
+                "Memory or a resource that keeps growing was opened, added or kept and never let go: a listener never removed, "
+                "a file or connection left open on the path where something throws, a map that only grows.",
+                "Where is each of these closed or removed, and is that still reached when something throws?"),
     "errors": ("Errors reported",
                r"raise HTTPException|status_code\s*=|\.status\(\d|throw new|log\.(error|exception|warning)|logger\.(error|exception|warning)|console\.error|toast|setError",
                "Where failures are turned into a message is where you learn what went wrong, and where a missing message hides it.",
@@ -87,6 +93,7 @@ SYMPTOMS = [
     ("slow", r"slow|snapp|fast|quick|latenc|lag|speed|perf|sluggish|delay", ["stream", "network", "model", "parallel", "wait", "cache", "timeout"]),
     ("cost", r"cost|cheap|expensive|spend|bill|price|token|budget|money|\$", ["model", "budget", "cache", "network", "retry"]),
     ("hangs", r"hang|stuck|indefinite|forever|never|freez|spin|infinite|endless|long", ["timeout", "stream", "swallow", "retry", "wait", "loading", "budget"]),
+    ("leaks", r"leak|memory|\boom\b|out of memory|\bram\b|heap|grow", ["cleanup", "cache", "swallow"]),
     ("fails", r"load|blank|empty|broken|break|error|fail|crash|missing|show|appear|work|404|500", ["swallow", "errors", "loading", "network", "timeout"]),
     ("wrong", r"wrong|incorrect|stale|old|duplicate|outdated|mismatch|reset|jump|flicker|lose|lost|disappear|revert|vanish", ["cache", "swallow", "parallel"]),
     ("add", r"add|intermediate|progress|step|feature|show.*while", ["stream", "model", "parallel"]),

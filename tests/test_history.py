@@ -391,7 +391,44 @@ class FixMovesTest(unittest.TestCase):
             self.assertEqual(subject_symptoms(s), ["wrong"], s)
         for s in ("Fix use-after-free in handleClientsBlockedOnKey", "Fix NULL deref in usUntilEarliestTimer", "prevent stack overflow on malformed headers"):
             self.assertEqual(subject_symptoms(s), ["fails"], s)              # a memory error is a crash
-        self.assertEqual(subject_symptoms("Avoid leak in PemReader on OutOfDirectMemoryError"), [])   # an error's name: not one
+        self.assertEqual(subject_symptoms("Avoid leak in PemReader on OutOfDirectMemoryError"), ["leaks"])   # an error's name: no crash
+
+    def test_error_fail_lag_cost_timeout_and_slow_count_only_what_someone_ran_into(self):
+        from codelens.passes.history import subject_symptoms
+        none = ("fix: make error symbols non enumerable", "fix(server): load errors were missing the module id",
+                "fix: stream error timings", "fix(worker): add hub.reset() to synloop on connection error",
+                "views admin keeps cached data on a failed refetch", "fix: retry failed reads in the current batch",
+                "Quic: Correctly handle SSL_CTX_new failures", "once watcher should stop when its callback throws",
+                "Fix consumer group lag after XTRIM", "show the latest value early at the cost of one more read",
+                "count every read a halved chunk costs", "raise the radius cap to 500 mi", "export counts, not the first 500",
+                "destroy socket when negotiation times out", "Add missing timeout=... to the top-level stream() function",
+                "fix: honor slow animations on the CSS transition paths", "Exercise slow initial files independently",
+                "Keep simple powers tight across line breaks", "Update broken pipe handling", "Breaking up complexity of the main file",
+                "runtime: use Park::Error: Debug for better panic messages", "Add aiofastnet to speedups extra",
+                "fix(compat): don't leak listeners into $props", "comparisons leak pyarrow errors for unconvertible operands",
+                "stop leaking raw provider errors to users", "sync: revert `Box::leak` usage", "Fix log leaking broker credentials",
+                "Avoid leak presence detector in leak profile", "remove experimentalDts to prevent solid-js type leak")
+        for s in none:
+            self.assertEqual(subject_symptoms(s), [], s)
+        for s, want in (("fix: avoid recursion error when tagging circular references", ["fails"]),
+                        ("fix: don't error on {type} in declaration tags", ["fails"]),
+                        ("BUG: Fix DatetimeIndex.snap() raising error when no argument passed", ["fails"]),
+                        ("Fix file uploads failing with HTTP 422 on 307/308 redirects", ["fails"]),
+                        ("FIX estimator_html_repr fails on Windows locales", ["fails"]),
+                        ("fix: don't throw when server-rendering a svelte:element", ["fails"]),
+                        ("the settings page returned a 500 on an empty profile", ["fails"]),
+                        ("Fix the broken celery upgrade settings command", ["fails"]), ("rt: fix panic in task abort", ["fails"]),
+                        ("OpenSSL: Don't leak OpenSslKeyManagerProvider on exception", ["leaks"]),
+                        ("Fix possible fd leak when fcntl fails", ["leaks"]),
+                        ("xdsclient: fix LRS stream leaks when errors are encountered", ["leaks"]),
+                        ("Fix fd leak causing deleted files to remain open and eat disk space", ["leaks"]),
+                        ("Fix memory leak in exception handling", ["leaks"]),
+                        ("fix(xhr): avoid main-thread jank from cookie reads", ["slow"]),
+                        ("Fix slow RDB compression of small values", ["slow"]), ("Cache the context as load_verify_locations() is slow", ["slow"]),
+                        ("drop the session-wide tool list; it cost 20% more", ["cost"]),
+                        ("fix(http): honor timeout during connect without redirects", ["hangs"]),
+                        ("add a timeout to pool acquisition to prevent indefinite blocking", ["hangs"])):
+            self.assertEqual(subject_symptoms(s), want, s)
 
     def test_a_link_counts_when_it_holds_in_two_repositories(self):
         from codelens.passes.history import moves_for, rebuild
@@ -488,7 +525,7 @@ class FixMovesTest(unittest.TestCase):
             "fix(1270): throw descriptive error when opts dispatcher passed instance methods": [],
             "xds: Fail Serve() if called after Stop()": [], "transport: fix log spam from handshake errors": [],
             "fix(settings): surface real save error in toast": [], "Settings: freeze the theme codes while editing": [],
-            "Add missing timeout to the stream function": ["hangs"], "Correctly encode result even if no timeout is used": [],
+            "Add missing timeout to the stream function": [], "Correctly encode result even if no timeout is used": [],
             "stats: added client api latency metrics": [], "fix: break instead of return": [],
         }
         for subject, want in cases.items():

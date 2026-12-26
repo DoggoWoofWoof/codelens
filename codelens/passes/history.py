@@ -101,15 +101,22 @@ REVERT = re.compile(r'^Revert "(.+)"')
 # What a fix commit's subject says went wrong: cue -> (symptom, regex on the lower-cased subject). Checked blind
 # against 30-subject samples per symptom from 18 repositories: the share that really named the symptom went from
 # 93% to 97% (slow), 13% to 97% (hangs), 27% to 60% (fails) and 61% to 80% (wrong) next to the question words.
+# Every other cue was judged later, row by row and then on rows not seen before (each one's comment says how it
+# did), and leaks became a symptom of their own.
 SUBJECT_CUES = {
     # slow
     "perf:": ("slow", r"^perf(?:\([^)]*\))?!?:"),
-    "slow": ("slow", r"\bslow(?:er|ness|ly|s|down)?\b"),
+    # "slow" only where the program is: slow animations (a simulator setting), slow files a test exercises, a slow
+    # gold pulse or "slowly reaching" are not (all 16 rows judged: 5 of 16 before, every one of the 5 after)
+    "slow": ("slow", r"\bslow(?:ness|downs?)\b|\b(?:fix\w*|avoid\w*|prevent\w*|reduc\w*) (?:a |the |very )?slow\b|"
+                     r"\b(?:is|are|was|were|be|being|too|very|really|so|unusably|extremely) slow\b|\bslower\b|"
+                     r"\bslow (?:\S+ ){0,2}(?:loads?|loading|start\w*|quer(?:y|ies)|compression|render\w*|paths?|respons\w*|builds?|lookups?)\b"),
     "speed up": ("slow", r"\bspeed(?:s|ing)?[ -]?up\b|\bspeedups?\b"),
     "faster": ("slow", r"\bfaster\b"),
     "performance": ("slow", r"\bperformance\b|\bperf\b(?! test)"),
     "latency": ("slow", r"\blatenc(?:y|ies)\b(?! (?:metrics?|histograms?|stats?|tracking|measurements?|buckets?))"),
-    "lag": ("slow", r"\blag(?:gy|s|ging)?\b|\bsluggish\b|\bjank(?:y)?\b"),
+    # "lag" alone is a measure in the data (consumer group lag, replica lag, claims lag): 0 of 10 such rows were slow
+    "lag": ("slow", r"\blaggy\b|\b(?:ui|input|scroll\w*|typing|animation|frame|keystroke) lag\b|\blag(?:s|ging)? (?:when|while)\b|\bsluggish\b|\bjank(?:y)?\b"),
     "optimize": ("slow", r"\boptimi[sz](?:e|es|ing|ation|ations)\b"),
     "quadratic": ("slow", r"\bquadratic\b|\bo\(n\^?2\)|\bo\(n\*\*2\)"),
     "re-render": ("slow", r"\b(?:unnecessary|extra|excessive|redundant|needless) (?:re-?renders?|re-?computations?|work|calls|requests|queries|allocations?|copies)\b"),
@@ -121,10 +128,13 @@ SUBJECT_CUES = {
     "deadlock": ("hangs", r"\b(?:dead|live)lock(?:s|ed|ing)?\b"),
     "infinite": ("hangs", r"\binfinite(?:ly)? (?:loop|recursion|wait|spin|render|re-?render|retr(?:y|ies)|load(?:ing)?)s?\b|\bendless(?:ly)? (?:loop|wait|spin|render|load(?:ing)?)s?\b"),
     "never": ("hangs", r"\bnever (?:resolv|return|finish|complet|end|settl|exit|terminat|clos|stop|load)(?:s|es|ed|d)\b"),
-    "timeout": ("hangs", r"\btimes out\b|\btimed out\b|\btiming out\b|"
-                         r"\b(?:add|adds|added|adding|set|sets|enforce[sd]?|enforcing|missing|without|respect\w*|honou?r\w*) (?:an? |the )?(?:\w+ )?time ?outs?\b"),
+    # a timeout the program did not keep, so it waited on: "times out" and "timed out" name a state or a trigger
+    # (a timed out script, destroy the socket when it times out) and "add a timeout" an option (all 21 rows judged:
+    # 6 named a wait that ran on, 5 of them honour or enforce a timeout; the sixth is told by "indefinite blocking")
+    "timeout": ("hangs", r"\b(?:honou?r\w*|respect\w*|enforc\w*|ignor\w*|obey\w*)\b (?:\S+ ){0,3}time ?outs?\b"),
     "unresponsive": ("hangs", r"\bunresponsive\b|\bnot respond\w*"),
-    "forever": ("hangs", r"\b(?:block|wait|spin|run|load|hang)(?:s|ed|ing)? forever\b"),
+    "forever": ("hangs", r"\b(?:block|wait|spin|run|load|hang|poll)(?:s|ed|ing)? forever\b|\bindefinite(?:ly)? (?:block|wait|hang|poll|stall)\w*|"
+                         r"\b(?:block|wait|hang|poll|stall)(?:s|ed|ing)? indefinitely\b"),
     # fails
     "crash": ("fails", r"\bcrash(?:es|ed|ing)?\b"),
     "panic": ("fails", r"\bpanic(?:s|ked|king)?\b|\bsegfaults?\b|\bsegmentation fault\b"),
@@ -134,12 +144,22 @@ SUBJECT_CUES = {
                         r"\bnullptr deref\w*|\bout[- ]of[- ]bounds\b|\b(?:stack|buffer|heap) overflow\b"),
     "exception": ("fails", r"\bexceptions?\b|\bthrows?\b|\bthrown\b|\bunhandled\b|\buncaught\b"),
     "error names": ("fails", r"\b(?:type|reference|key|attribute|index|value|runtime|syntax|assertion|import|name)error\b|\bnull ?pointer\b|\bnpe\b|\bcannot read propert|\bis not a function\b|\bundefined is not\b|\bis undefined\b|\bis null\b"),
-    "fails": ("fails", r"\bfail(?:s|ed|ing|ure|ures)?\b"),
-    "error": ("fails", r"\berrors?\b(?! (?:messages?|handling|texts?|copy|pages?|boundar\w*|codes?|types?|states?|reporting|formatting|display|logging|logs?|spam))"),
+    # "fail" names what went wrong where something fails to, on, with or under something: "handle X failures",
+    # "a failed read", "single point of failure", "propagate failures" name code. Fresh rows judged blind: of those
+    # the word alone kept, 1 of 10 said the program failed; of those this form keeps, 13 of 15 (left out: 5 of 15)
+    "fails": ("fails", r"\bfail(?:s|ed|ing|ures?)? (?:to|on|with|for|in|under|when|while|if|after|at)\b"),
+    # "error" alone is mostly a word for code (error scope, error symbols, a field error, propagate errors, error
+    # timings): 8 of 54 rows judged blind named a failure someone ran into. Kept where the fix stops one happening or
+    # fixes something raising one: on fresh rows judged blind, 11 of 15 kept were right, 4 of 15 left out
+    "error": ("fails", r"\bfix\w*(?: \S+){0,4} (?:rais|throw)(?:es|s|ing)? (?:an? |the )?(?:\w+ )?errors?\b|"
+                       r"\b(?:avoid\w*|prevent\w*|don'?t|do not|never|no longer)\b(?: \S+){0,4} errors?\b"
+                       r"(?! (?:messages?|handling|texts?|copy|pages?|boundar\w*|codes?|types?|states?|reporting|formatting|display|logging|logs?|spam))"),
     "broken": ("fails", r"\bbroken\b|\bbreakage\b|\bbroke\b|\bbreaks\b(?! (?:line|change|point|word))|\bbreaking (?!changes?\b)\w+"),
     "not working": ("fails", r"\b(?:doesn'?t|does not|don'?t|do not|didn'?t|not|stopped|stop|no longer) work(?:s|ing)?\b|"
                              r"\bmake[s]? (?:\S+ ){1,4}work\b|\bwork(?:s)? (?:again|correctly|properly)\b"),
-    "http": ("fails", r"\b(?:404|500|502|503)\b"),
+    # a status someone got, not a count (500 mi, 500 ids, "of 500"): all 11 rows judged, 4 named a failure
+    "http": ("fails", r"\b(?:404|500|502|503)s?\b(?= (?:on|when|for|errors?|responses?|pages?|status)\b)|\b(?:404|500|502|503) (?:not found|internal)\b|"
+                      r"\b(?:a|an|instead of an?|returns?|returned|returning|got|gets|getting|giving|gives|throws?|threw|http) (?:404|500|502|503)\b"),
     # wrong
     "wrong": ("wrong", r"\bwrong(?:ly)?\b|\bincorrect(?:ly)?\b|\binaccura\w+|\berroneous\w*"),
     # stale only where it names what someone sees or reads: "stale effects", "stale timeouts", "stale callbacks" name code
@@ -156,8 +176,15 @@ SUBJECT_CUES = {
                        r"\bdouble[- ](?:count|submit|charg)\w*"),
     "flicker": ("wrong", r"\bflicker(?:s|ing)?\b|\bjump(?:s|ing|y)\b"),
     "lost": ("wrong", r"\b(?:is|are|was|were|gets?|got|being|not|never|be) lost\b|\blos(?:e|es|ing) (?:data|state|focus|changes|input|messages?|events?)\b|\bdisappear(?:s|ed|ing)?\b|\bvanish(?:es|ed|ing)?\b"),
+    # leaks: memory or a resource (a buffer, a handle, a thread, a connection) kept after use. 24 of 30 rows judged blind
+    # were; the other six said something leaked into or across a place it does not belong, or leaked errors or keys
+    # (see CUE_NOT). Of 23 rows the first drop rule took out, 4 were leaks ("leaks when errors are encountered"), so it
+    # was narrowed until none were; then 13 of 15 kept rows not seen before were leaks
+    "leak": ("leaks", r"\bleak(?:s|ed|ing)?\b"),
     # cost
-    "cost": ("cost", r"\bcosts?\b|\bcostly\b|\bcheaper\b|\bspend(?:ing)?\b"),
+    # what the program cost, not "at the cost of" or what a chunk costs: all 8 rows judged, 1 said so
+    "cost": ("cost", r"\bcost(?:s|ed)? (?:\d+ ?%|(?:\d+x|twice|double|more|too much)\b)|\bcostly\b|\bcheaper\b|"
+                     r"\b(?:reduc|cut|lower|sav|halv)\w* (?:the |our |llm |api |token |model |query )?costs?\b|\bover-?spend\w*"),
     "tokens": ("cost", r"\b(?:fewer|less|reduce[sd]?|reducing|save[sd]?|saving|cut(?:s|ting)?) (?:llm |prompt |input |output )?tokens?\b|\btoken (?:usage|count|budget|cost|spend)s?\b"),
 }
 _SUBJECT = {k: (s_, re.compile(p_)) for k, (s_, p_) in SUBJECT_CUES.items()}
@@ -165,11 +192,29 @@ _SUBJECT = {k: (s_, re.compile(p_)) for k, (s_, p_) in SUBJECT_CUES.items()}
 # not seen: "wrong" before a piece of code or text (a type, a link, a check, an error message) names the cause, and 1 of 11
 # such rows said the program gave a wrong result, against 9 of 10 of the rest; "mismatch" beside a type, hydration, a
 # warning or an error the fix throws said it 1 of 15 times, the rest 8 of 15.
+_TRIGGER = (r"\b(?:when|whenever|if|on|upon|after|once|via|during|while|before)\b(?: [\w'.()/-]+){0,3}? "
+            r"(?:fail\w*|throw\w*|thrown|errors?|erroring|errored|exceptions?|reject\w*)\b")
 CUE_NOT = {
     "wrong": r"\b(?:wrong|incorrect|erroneous)(?:ly)? (?:\S+ ){0,2}(?:links?|types?|typings?|annotations?|signatures?|credentials?|passwords?|"
              r"descriptions?|docs?|docstrings?|documentation|comments?|operators?|comparisons?|conditions?|checks?|variables?|imports?|"
              r"spelling|typos?|errs?|errors?|errno|messages?|warnings?)\b|\btypes?\b[^.]{0,60}\b(?:is|are|was|were) (?:wrong|incorrect)\b",
     "mismatch": r"^.*\b(?:types?|typings?|hydration|warn\w*|throw\w*|reject\w*|raise\w*|\w*exceptions?|errors?|assert\w*)\b.*$",
+    # a failure, a throw or an error after "when", "on", "after" or "via" is what set the bug off, not what went wrong
+    # (keep data on a failed refetch, fire close when the connection fails, stop when its callback throws). For
+    # "exception", fresh rows judged blind: 4 of 6 kept were right, 0 of 6 taken out
+    "fails": _TRIGGER, "exception": _TRIGGER, "error": _TRIGGER,
+    # line, text and word breaks, breaking a call (a formatter), breaking API changes, and input that came broken
+    # (a broken pipe, WAL, AOF tail or PATH): all 43 "broken" rows judged, 14 named a failure, 14 of the 16 left
+    "broken": r"\b(?:line|text|word|mid-word|page|column|soft|hard)[- ]breaks?\b|\bbroken words\b|\b(?:prefer |before |tie[- ])breaking\b|"
+              r"\bbreaking (?:up|out|down|apart|into|calls?|eligible|deprecations?|\w+ (?:api )?changes?)\b|"
+              r"\bbroken[- ](?:pipes?|wal|aof|path|stdout|stdin|links?|bench\w*|failpoints?|helper\w*)\b|\bbreaks? (?:right )?(?:before|after) returns?\b",
+    "panic": r"\bpanic (?:messages?|text|output|info|details)\b|\b(?:details|info|context|values?) in (?:the |a )?(?:\w+ )?panics?\b",
+    "speed up": r"\bspeedups? extras?\b",
+    "leak": r"\bleak(?:s|ed|ing)? (?:\S+ ){0,3}(?:into|across|past|outside|between)\b|\bleak(?:s|ed|ing)? to\b|::leak\b|"
+            r"\bleak(?:s|ed|ing)? (?:(?!(?:for|in|when|on|with|during|after|if|while|of)\b)\S+ ){0,2}"
+            r"(?:errors?|exceptions?|secrets?|credentials?|tokens?|keys?|info\w*)\b|"
+            r"\b(?:key-names?|credentials?|secrets?|info\w*|pii|types?) leaks?\b|\bleak (?:\S+ )?(?:scope|detect\w*|checks?|checker|tests?|reports?|profiles?)\b",            # the name of a package's extras, not a speed-up
+    "http": r"\b(?:404|500|502|503)(?:-| (?:mi|km|ms|miles?|ids?|npis?|hcps?|providers?|rows?|items?|records?|lines?|characters?|bytes?))\b",
 }
 _CUE_NOT = {k: re.compile(p_) for k, p_ in CUE_NOT.items()}
 # words for a cause, not for what went wrong: a race or an off-by-one ended in a crash, a hang, a leak or a wrong value,
@@ -191,6 +236,7 @@ ADDS_ERROR = re.compile(r"(?<!not )(?<!n't )(?<!never )\b(?:throws?|raises?|thro
                         r"(?:on|if|when|for|early|(?:(?:an?|the|right|proper|clear|better|descriptive|helpful|meaningful|correct) )*\w*(?:error|exception))\b|"
                         r"\bshould (?:throw|raise|error|fail)\b|\b(?:fail|crash|panic)[ -](?:fast|early)\b|\bfail(?:s|ing|ed)? to (?:raise|throw|error|reject|warn)\b|(?:^|: )fail (?!to\b)\w+")
 QUIET = {"exception", "error names", "error", "fails"}
+_LEAK = re.compile(r"\bleak(?:s|ed|ing)?\b")
 # about what is logged or said, not about what failed: the error cues alone do not make it a failure
 TELLS = re.compile(r"\b(?:log|logs|logging|logged|spam|warn|warns|warning|warnings|diagnostics?|reason|wording|say|says|said|explain\w*|messages?)\b")
 TELLS_ERROR = re.compile(r"\b(?:surfac\w*|report(?:s|ed|ing)?|record(?:s|ed|ing)?|preserv\w*|show(?:s|ing)?|display\w*|expos\w*|chain\w*|forward\w*|sinks?)\b"
@@ -202,10 +248,14 @@ MEASURES = re.compile(r"\b(?:add|added|adds|record\w*|track\w*|measur\w*|report\
 def subject_cues(subject: str) -> list:
     """Which symptom cues a commit subject names. Stricter than the question words (ask.symptoms_of): a subject is
     written by the one who fixed it, so a word only counts where it says what went wrong at run time."""
-    low = subject.lower()
+    low = subject.lower().replace("`", "")
     if NOT_RUNTIME.search(low):
         return []
     got = [k for k, (_, r) in _SUBJECT.items() if r.search(_CUE_NOT[k].sub(" ", low) if k in _CUE_NOT else low)]
+    # a leak is what went wrong; the exception or the failure is when it happened (leak on exception, leak via a
+    # failed future, leak when an OOME is thrown): 6 of 6 such rows judged blind named no failure
+    if _LEAK.search(low):
+        got = [k for k in got if k not in QUIET]
     if TELLS.search(low) or TELLS_ERROR.search(low) or (ADDS_ERROR.search(low) and not re.search(r"(?:\b(?:not|never|no longer|stop\w*|avoid\w*|prevent\w*|instead of)\b|n't\b)[^.]{0,24}\b(?:throw|raise|error|fail)|\bfix\w*\b.{0,40}\b(?:raising|throwing)\b", low)):
         got = [k for k in got if k not in QUIET]
     if MEASURES.search(low):
