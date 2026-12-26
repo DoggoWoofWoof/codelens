@@ -337,9 +337,9 @@ def from_git(project, which: str) -> str:
         try:
             from ..ingest import git
             if which == "work":
-                r = git("diff", "HEAD", "--no-color", "--no-ext-diff", cwd=project.root, timeout=60)
+                r = git("diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv", cwd=project.root, timeout=60)
             else:
-                r = git("show", "--no-color", "--no-ext-diff", "--format=medium", "HEAD" if which == "last" else which, cwd=project.root, timeout=60)
+                r = git("show", "--no-color", "--no-ext-diff", "--no-textconv", "--format=medium", "HEAD" if which == "last" else which, cwd=project.root, timeout=60)
             if r.returncode == 0:
                 return without_secrets(r.stdout)
         except Exception:

@@ -157,6 +157,13 @@ def show_review(rv, repos=True):
         for x in links:
             print(f"  {'used' if x['ok'] else 'not used':8} {x['for']:6} -> {x['move']}: {x['k']} of {x['n']} functions, {x['lift']}x as often "
                   f"as other fixes; for in {x['up']}, against in {x['down']} of {x.get('of', 0)} repositories; score {x.get('zc')}")
+    cz = rv.get("causes") or {}
+    csh = cz.get("shuffled") or {}
+    if csh:
+        print(f"Moves by cause (why it broke, as a fix's subject or body says): {csh.get('used', 0)} links used of {csh.get('tested', 0)} "
+              "tested the same way, with each repository's causes shuffled among its own fixes: " + (luck(csh).replace("symptoms", "causes") + "." if csh.get("used") else f"{csh.get('why')}."))
+        for x in cz.get("links") or []:
+            print(f"  {x['for']} -> {x['move']}: for in {x['up']}, against in {x['down']} of {x.get('of', 0)} repositories; {x['lift']}x as often as other fixes")
     era = rv.get("eras") or {}
     esh = era.get("shuffled") or {}
     if esh:

@@ -453,6 +453,39 @@ class FixMovesTest(unittest.TestCase):
         self.assertNotIn("added function", str(many["move_links"]))
         self.assertFalse(many["moves"]["added guard"]["ok"])     # tidy-ups add guards as often: no fix shape, only a link
 
+    def test_a_cause_is_read_from_what_a_fix_says_and_linked_to_what_its_fixes_did(self):
+        from codelens.passes.history import causes_of, moves_for, rebuild
+        for s, ev, want in (("Fix null pointer dereference in the reply parser", "", ["null"]),
+                            ("Fix data race in the dropped-targets counter", "", ["race"]),
+                            ("incrRefCount off-by-one error", "", ["off by one"]),
+                            ("Guard against out-of-bounds reads when parsing the hello", "", ["bounds"]),
+                            ("Fix signed integer overflow in the timeout sum", "", ["overflow"]),
+                            ("fix: normalize parsed protocols to lowercase", "", ["case"]),
+                            ("Fix crash in the reader", "The reply was freed and then read again, a use-after-free.", ["use after free"]),
+                            ("Fix grid overflow bleeding into the inspector", "", []),          # a layout's overflow
+                            ("Fix admin page scroll with an overflow-y-auto container", "", []),
+                            ("Fix HTTP/3 decoding of frames", "", []),                         # a protocol's frames, not text
+                            ("Fix error message for the read command with wrong parameter", "", []),   # the caller's input
+                            ("fix: don't revert source to UNINITIALIZED state", "", []),       # a state's name
+                            ("Fix unchecked cast", "A cast past the range is undefined behaviour.", []),
+                            ("docs: explain the race in the scheduler", "", [])):
+            self.assertEqual(causes_of(s, ev), want, s)
+
+        def repo(name, n=200):        # null fixes add null checks; other fixes and tidy-ups add guards
+            rows = [{**row(f"{name}n{i}", "fix", "fix", "fix", moves=["added null check"]), "subject": f"Fix null pointer in reader {i}"} for i in range(n)]
+            rows += [{**row(f"{name}f{i}", "fix", "fix", "fix", moves=["added guard"]), "subject": f"Fix the reader {i}"} for i in range(n)]
+            rows += [row(f"{name}o{i}", "refine", "refine", "change", moves=["added guard"]) for i in range(n)]
+            return rep(name, rows)
+        h = {"repos": {k: repo(k[0]) for k in ("a/x", "b/x", "c/x")}}
+        rebuild(h)
+        link = h["cause_links"]["null"]["added null check"]
+        self.assertTrue(link["ok"])
+        self.assertEqual((link["up"], link["down"]), (3, 0))
+        self.assertEqual(h["cause_links"]["~shuffled"]["chance"], 0)
+        got = moves_for({"history": h}, [], causes=["null"])
+        self.assertEqual([(x["move"], x["for"], x["repos"]) for x in got], [("added null check", "a null value", 3)])
+        self.assertEqual(moves_for({"history": h}, [], causes=["race"]), [])      # no link learned for it
+
     def test_a_link_from_few_functions_or_luck_is_not_used(self):
         from codelens.passes.history import rebuild
         few = {"repos": {k: moves_repo(k[0], n=3) for k in ("a/x", "b/x", "c/x")}}

@@ -473,7 +473,9 @@ def _git_log(root, how, args, relative):
     git = shutil.which("git")
     if not git:
         return None
-    cmd = [git, "-C", str(root), "log", "--format=%x1e%H%x1f%ad%x1f%an%x1f%s%x1f%b%x1d", "--date=short", "--no-color", *how]
+    # --no-textconv: never a repository's converters (Git for Windows turns every PDF into text with one, which can hang
+    # and, killed at the time limit, leave the pipe open forever)
+    cmd = [git, "-C", str(root), "log", "--format=%x1e%H%x1f%ad%x1f%an%x1f%s%x1f%b%x1d", "--date=short", "--no-color", "--no-textconv", *how]
     cmd += ["--relative"] if relative else []
     cmd += args
     try:
@@ -916,6 +918,7 @@ def rebuild(h: dict):
     else:
         h["move_links"] = move_links(inn, h.get("move_links"))
         h["era_links"] = era_links(inn, h.get("era_links"))
+        h["cause_links"] = cause_links(inn, h.get("cause_links"))
     keep = {m for s_, row in h["move_links"].items() if s_ != "~shuffled" for m, e in row.items() if e["ok"]}
     h["moves"] = fix_moves(inn, keep)
     h["sym_moves"] = {}
@@ -1187,6 +1190,69 @@ def era_links(inn: dict, old=None) -> dict:
     return links
 
 
+# why it broke, as a fix's subject or body names it, beside what went wrong: (how a page says it, the words). Judged
+# blind on 87 fixes the words picked: race, off-by-one and use after free right every time; CSS overflow, protocol
+# "decoding", a caller's "wrong parameter" and an "UNINITIALIZED state" were the misses, and are left out. Then on 72
+# fixes from repositories never looked at: 67 right ("undefined behaviour" is no null value, and is left out too).
+CAUSES = {
+    "race": ("a race", r"\brace[- ]conditions?\b|\bdata races?\b|\bracy\b|\braces? (?:with|between|against)\b|\b(?:a|the|this|shutdown|init|startup) race\b"),
+    "off by one": ("an off-by-one", r"\boff[- ]by[- ]one\b|\bfence ?post\b|\bby (?:one|1) (?:too (?:many|few|far)|short)\b|\bincrement by 1\b"),
+    "null": ("a null value", r"\bnull ?pointer\b|\bnull (?:deref\w*|reference|check)\b|\bnil (?:pointer|deref\w*|map)\b|\bnpe\b|"
+             r"\bcannot read propert\w* of (?:null|undefined)\b|\bundefined is not\b|\bnonetype\b|\bis (?:null|nil|none|undefined)\b(?!-)(?! (?:behaviou?r|for)\b)"),
+    "await": ("a missing await", r"\b(?:missing|missed|forgot(?:ten)?|forgetting|without(?: an?)?) (?:an? )?await\b|\bnot awaited\b|\bunawaited\b|\bfloating promises?\b"),
+    "overflow": ("an overflow", r"\b(?:integer|int|uint\d*|size|length|counter|buffer|stack) overflows?\b|(?<![-\w])(?<!horizontal )(?<!vertical )"
+                 r"(?<!text )(?<!grid )(?<!scroll )(?<!content )overflows?\b(?![- ](?:[xy]\b|hidden|auto|scroll|bleed|visible|clip|menu|ellipsis))|"
+                 r"\bwrap(?:s|ped)?[- ]?around\b|\bunderflows?\b"),
+    "bounds": ("an index out of bounds", r"\bout[- ]of[- ]bounds?\b|\bindex(?:outofbounds| out of (?:range|bounds))\b|\bover-?reads?\b|\bbuffer over(?:flow|run|read|write)s?\b"),
+    "use after free": ("memory used after it was freed", r"\buse[- ]after[- ]free\b|\bdangling (?:pointer|reference)s?\b|\bdouble[- ]free\b"),
+    "uninitialized": ("a value used before it was set", r"\buninitiali[sz]ed\b(?! state)|\bnot (?:yet )?initiali[sz]ed\b|\bbefore (?:it is |being )?initiali[sz]ed\b"),
+    "encoding": ("text encoding", r"\b(?:utf-?8|utf-?16|unicode|non-ascii|charsets?|surrogates?|byte order mark|mojibake|latin-?1|code ?points?)\b|"
+                 r"\b(?:character|text|string|file ?name|path|url|uri|percent|html|entity|param\w*) (?:en|de)cod\w+|\bentities (?:\S+ ){0,2}decoded\b|"
+                 r"\bencoding (?:fallback|detection|errors?)\b"),
+    "time zone": ("time zones", r"\btime ?zones?\b|\butc\b|\bdst\b|\bdaylight saving\b"),
+    "empty": ("empty input", r"\bempty (?:list|array|string|input|body|response|result|set|map|dict|buffer|payload|file|value|object)s?\b|\bzero[- ]length\b"),
+    "wrong thing used": ("the wrong variable or call", r"(?<!with )(?<!with a )\b(?:the )?wrong (?:variable|method|function|field|key|index|argument|parameter|"
+                         r"object|offset|pointer|buffer|id|column|table|attribute)\b|\bwrongly (?:using|used|calling|called|passing|passed)\b"),
+    "case": ("letter case", r"\bcase[- ](?:sensitiv\w*|insensitiv\w*)\b|\b(?:upper|lower)[- ]?case\b"),
+}
+_CAUSE_RX = {k: re.compile(r) for k, (_, r) in CAUSES.items()}
+
+
+def causes_of(subject: str, ev: str = "") -> list:
+    """Why it broke: the causes a fix's subject or body names (CAUSES), each sentence of the body read as bodies.py reads
+    it for symptoms, tests and CI left out. A subject about docs, tests or the build names none."""
+    if not subject or NOT_RUNTIME.search(subject.lower()):
+        return []
+    from .bodies import _TESTY, sentences, skipped
+    texts = [subject.lower()] + ([s.lower() for s in sentences(ev) if not _TESTY.search(s.lower())] if ev and not skipped(subject) else [])
+    return [k for k, rx in _CAUSE_RX.items() if any(rx.search(x) for x in texts)]
+
+
+def cause_links(inn: dict, old=None) -> dict:
+    """cause -> move: as move_links, with each fix labelled by the causes it names instead of its symptoms, and tested
+    on its own (shuffled within each repository, its own count of luck). Kept from `old` while nothing changed."""
+    key = _key(inn, "causes", {k: r for k, (_, r) in CAUSES.items()})
+    if old and (old.get("~shuffled") or {}).get("key") == key:
+        return old
+    per = []
+    for r in inn.values():
+        rows = []
+        for x in _fix_parts(r):
+            c = x.get("commits") or {}
+            names = c.get("moves") or []
+            rows += [(causes_of(sub[0], sub[1] if len(sub) > 1 else ""), fn, {names[i]: k for i, k in ms})
+                     for syms, fn, ms, *sub in c.get("rows") or [] if sub and sub[0]]
+        per.append(_units(rows))
+    out, used, luck, tested = _tested([per], MIN_MOVE_REPOS)
+    sh = _summary(key, len(used), luck, tested)
+    links = {}
+    for (_, c_, m), e in out.items():
+        if e["up"] >= 2:
+            links.setdefault(c_, {})[m] = {**e, "ok": e["ok"] and not sh["why"]}
+    links["~shuffled"] = sh
+    return links
+
+
 def fix_moves(inn: dict, keep=()) -> dict:
     """For each move, how often fixes made it against how often other commits did, per changed function, and in how
     many repositories fixes made it more often. Kept: moves in a used link, and those fixes made in two repositories.
@@ -1339,6 +1405,9 @@ def review(d: dict) -> dict:
             "links": sorted(({"for": s_, "move": m, **e} for s_, row in (h.get("move_links") or {}).items() if s_ != "~shuffled"
                              for m, e in row.items()), key=lambda x: (not x["ok"], -(x.get("zc") or -99), -x["up"]))[:40],
             "shuffled": (h.get("move_links") or {}).get("~shuffled") or {},
+            "causes": {"shuffled": (h.get("cause_links") or {}).get("~shuffled") or {},
+                       "links": sorted(({"for": c_, "move": m, **e} for c_, row in (h.get("cause_links") or {}).items() if c_ != "~shuffled"
+                                        for m, e in row.items() if e.get("ok")), key=lambda x: (-x["up"], x["for"], x["move"]))},
             "eras": {"shuffled": (h.get("era_links") or {}).get("~shuffled") or {},
                      "links": {repo: sorted(f"{s_} -> {m}" for s_, row in lk.items() for m in row)
                                for repo, lk in sorted((h.get("era_links") or {}).items()) if repo != "~shuffled"}},
@@ -1493,6 +1562,8 @@ def learn_repos(names, n=3000, again=False, say=print, dry=False, wait=20):
             if got:
                 done.append(got)
                 say(f"{tag}: {line(got)}")
+            else:
+                say(f"{tag}: git could not read its history in time, left out")
         except subprocess.TimeoutExpired:
             say(f"{tag}: took too long, left out")
         finally:
@@ -1573,15 +1644,18 @@ def specific(form: str) -> bool:
     return any(w in KEEP_NAMES for w in kept) or len(set(w for w in kept if w in KEYWORDS)) >= 2
 
 
-def moves_for(d: dict, symptoms, k=6, repo=None) -> list:
-    """The moves past fixes for these symptoms made more often than other fixes, in at least two repositories and in more
-    than not (move_links), strongest first; then, for `repo`, the ones its own fixes made in both halves of its history
-    (era_links, scope 'repo'). Each: move, symptom, repositories for and against, functions that made it and that
-    changed, how many times as often as other fixes."""
+def moves_for(d: dict, symptoms, k=6, repo=None, causes=()) -> list:
+    """The moves past fixes for these symptoms, and for these causes (cause_links, said as CAUSES says them), made more
+    often than other fixes, in at least two repositories and in more than not (move_links), strongest first; then, for
+    `repo`, the ones its own fixes made in both halves of its history (era_links, scope 'repo'). Each: move, symptom or
+    cause, repositories for and against, functions that made it and that changed, how many times as often as other
+    fixes."""
     h = d.get("history") or {}
     links, own = h.get("move_links") or {}, (h.get("era_links") or {}).get(repo or "") or {}
     out, seen = [], set()
     rows = [(s_, m, e) for s_ in symptoms or [] for m, e in (links.get(s_) or {}).items() if e.get("ok")]
+    rows += [(CAUSES[c][0], m, e) for c in causes or [] if c in CAUSES
+             for m, e in ((h.get("cause_links") or {}).get(c) or {}).items() if e.get("ok")]
     # broadest first (a lesson from two repositories of one library says little about another stack), then strongest
     for s_, m, e in sorted(rows, key=lambda x: (-x[2]["up"], -(x[2].get("zc") or 0), -x[2]["lift"])):
         if m in seen:

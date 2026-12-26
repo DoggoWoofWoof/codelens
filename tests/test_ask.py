@@ -39,6 +39,16 @@ class AskTests(unittest.TestCase):
         self.assertIn("Anthropic", lib["names"])
         self.assertIn("max_tokens=4000", ask_brief(self.p, "make the reports cheaper"))
 
+    def test_a_question_names_a_cause_in_its_own_words(self):
+        from codelens.passes.ask import causes_of, is_question
+        for q, want in (("why is there a race in the uploader", ["race"]),
+                        ("why does it crash with cannot read properties of undefined", ["null"]),
+                        ("why are accents garbled in the export", ["encoding"]),
+                        ("the date is off by one day after DST", ["off by one", "time zone"]),
+                        ("none of the rows show", []), ("concurrent uploads are slow", [])):
+            self.assertEqual(causes_of(q), want, q)
+        self.assertTrue(is_question("why is there a race in the uploader"))    # a cause alone makes it a question
+
     def test_a_leak_question_looks_at_what_is_opened_and_kept(self):
         o = ask(self.p, "why does memory keep growing in the map")
         self.assertEqual(o["symptoms"], ["leaks"])

@@ -130,8 +130,34 @@ def symptoms_of(q: str) -> list:
     return [name for name, pat, _ in SYMPTOMS if re.search(rf"\b(?:{pat})", low)]
 
 
+# why it may break, in a question's words: the causes past fixes named (history.CAUSES), for what those fixes did
+CAUSE_WORDS = {
+    "race": r"\brac(?:e|es|y|ing)\b",
+    "off by one": r"off[- ]by[- ]one|one too (?:many|few)|fence ?post",
+    "null": r"\bnull|\bnil\b|\b(?:is|returns?|got|gets|be) none\b|undefined|\bnpe\b|nonetype|cannot read propert",
+    "await": r"\bawait",
+    "overflow": r"overflow|wrap(?:s|ped)? ?around|underflow",
+    "bounds": r"out of (?:bounds|range)|index ?error|outofbounds|buffer over",
+    "use after free": r"use[- ]after[- ]free|double[- ]free|dangling",
+    "uninitialized": r"uninitiali[sz]ed|not initiali[sz]ed|before (?:it is )?initiali[sz]ed",
+    "encoding": r"encod|decod|utf|unicode|charset|mojibake|garbled|accent|emoji",
+    "time zone": r"time ?zone|\butc\b|\bdst\b|daylight",
+    "empty": r"\bempty\b|zero[- ]length",
+    "wrong thing used": r"wrong (?:variable|method|function|field|key|index|argument|parameter|column)",
+    "case": r"upper ?case|lower ?case|case[- ](?:in)?sensitiv|capital",
+}
+
+
+CAUSE_LENSES = {"race": ["parallel", "cache"], "await": ["wait", "parallel"]}
+
+
+def causes_of(q: str) -> list:
+    low = q.lower()
+    return [name for name, pat in CAUSE_WORDS.items() if re.search(pat, low)]
+
+
 def is_question(q: str) -> bool:
-    return bool(symptoms_of(q)) and len(WORDS.findall(q)) >= 2
+    return bool(symptoms_of(q) or causes_of(q)) and len(WORDS.findall(q)) >= 2
 
 
 class Ask:
@@ -174,6 +200,8 @@ class Ask:
         for name, _, ls in SYMPTOMS:
             if name in syms:
                 lenses += [l for l in ls if l not in lenses]
+        for c in causes_of(q):                          # a cause with a kind of line to look at: what runs at once, what is awaited
+            lenses += [l for l in CAUSE_LENSES.get(c, []) if l not in lenses]
         if not lenses:
             lenses = ["network", "timeout", "swallow", "model", "cache"]
         lenses.append("measure")
@@ -430,7 +458,7 @@ def general_moves(p, d, o) -> list:
     asked about use that name: a fix cannot remove what the code does not have (len() on a TypeScript page)."""
     from .history import moves_for, slug_of
     from .moves import GRAMMARS, sites
-    out = moves_for(d, o["symptoms"], k=12, repo=p.once("history:slug", lambda: slug_of(p.root)))
+    out = moves_for(d, o["symptoms"], k=12, repo=p.once("history:slug", lambda: slug_of(p.root)), causes=causes_of(o.get("q") or ""))
     if not out:
         return []
     want = [m["move"] for m in out]
