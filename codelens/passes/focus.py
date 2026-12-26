@@ -1,6 +1,6 @@
-"""Focus: everything about one thing a person names ("ultra", "notes", "auth", a folder, an address), as one short path.
+"""Focus: everything about one thing a person names ("atlas", "notes", "auth", a folder, an address), as one short path.
 
-A newcomer rarely wants the whole repository first. They heard a word ("it uses something called ultra now") and want to
+A newcomer rarely wants the whole repository first. They heard a word ("it uses something called atlas now") and want to
 know what it is, how it is entered, what it talks to, where to start reading, and that they understood. This pass finds
 the thing on every side it has (a backend folder and the frontend folder of the same name, the features whose addresses
 carry the word), then answers in that order, with the authors' own explanation first: the opening docstring or comment of
@@ -73,7 +73,7 @@ class Focus:
     # ---------------------------------------------------------------- what the word names
     def scope(self, q: str) -> dict:
         """Folders, files and features the word names. A folder counts when one of its own path parts is the word (or
-        starts with it), so "ultra" finds ultra/ and frontend/src/components/ultra/ but not a file that merely mentions it."""
+        starts with it), so "atlas" finds atlas/ and frontend/src/components/atlas/ but not a file that merely mentions it."""
         w = q.strip().strip("/").lower()
         if not w:
             return {"folders": [], "files": [], "features": []}
@@ -164,7 +164,7 @@ class Focus:
                     asks_in[top(c.get("path", ""))] += 1
                 elif a and not b:
                     asks_out[top(r.file)] += 1
-        # between its own sides: the screens of one folder asking the server of another (frontend/.../ultra -> ultra/)
+        # between its own sides: the screens of one folder asking the server of another (frontend/.../atlas -> atlas/)
         part_of = lambda path: next((d for d in sc["folders"] if path.startswith(d + "/")), "")
         between = Counter()
         for r in self.p.web.routes:

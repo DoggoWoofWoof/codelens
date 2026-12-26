@@ -378,6 +378,21 @@ class FixMovesTest(unittest.TestCase):
                   "the list shows outdated prices", "keep the totals in sync, not out of sync"):
             self.assertEqual(subject_symptoms(s), ["wrong"], s)              # what someone sees or reads
 
+    def test_duplicate_code_wrong_types_and_thrown_mismatches_name_no_symptom(self):
+        from codelens.passes.history import subject_symptoms
+        for s in ("remove duplicate createRequire in optimizer", "avoid duplicate onScopeDispose registrations",
+                  "fixing wrong link", "fix: wrong types during rebase", "Fix wrong error message in loadKeyValueOperations",
+                  "fix incorrect stream ID comparison", "raise ValueError for mismatched-length arithmetic",
+                  "fix(hydration): continue from the node after a static vnode mismatch", "type promotion mismatch"):
+            self.assertNotIn("wrong", subject_symptoms(s), s)
+        for s in ("stop each row rendering twice", "the reminder email was sent twice", "BUG: idxmin returned wrong results",
+                  "fix: wrong types and wrong results in idxmin", "DataFrame.unstack mislabels columns",
+                  "tsdb: fix unit mismatch in retention duration"):
+            self.assertEqual(subject_symptoms(s), ["wrong"], s)
+        for s in ("Fix use-after-free in handleClientsBlockedOnKey", "Fix NULL deref in usUntilEarliestTimer", "prevent stack overflow on malformed headers"):
+            self.assertEqual(subject_symptoms(s), ["fails"], s)              # a memory error is a crash
+        self.assertEqual(subject_symptoms("Avoid leak in PemReader on OutOfDirectMemoryError"), [])   # an error's name: not one
+
     def test_a_link_counts_when_it_holds_in_two_repositories(self):
         from codelens.passes.history import moves_for, rebuild
         one = {"repos": {"a/x": moves_repo("a")}}

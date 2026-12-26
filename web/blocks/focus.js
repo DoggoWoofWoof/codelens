@@ -1,5 +1,5 @@
 // "Focus": one thing a person names, explained as a short path with a finish line (passes/focus.py).
-// Type a word ("ultra", "notes", a folder). The page answers in the order you would ask: what its authors say it is, where
+// Type a word ("atlas", "notes", a folder). The page answers in the order you would ask: what its authors say it is, where
 // it lives, how it is entered, what it talks to, which files to read, then a check made only from this part. Finishing the
 // check records what you got right, so coming back shows where you stopped and what you can already say.
 import { h, fill, icon, button, prose, plural, pref } from "../lib.js";
@@ -23,7 +23,7 @@ export class FocusView {
   }
 
   box(value = "") {
-    const input = h("input.f-q", { type: "search", value, placeholder: "a word (ultra, auth) or a question (why is the report slow?)", "aria-label": "What to understand" });
+    const input = h("input.f-q", { type: "search", value, placeholder: "a word (atlas, auth) or a question (why is the report slow?)", "aria-label": "What to understand" });
     const go = () => input.value.trim() && this.cx.go({ v: "focus", q: input.value.trim() });
     input.addEventListener("keydown", e => e.key === "Enter" && go());
     return h("div.f-box", input, button("Explain", go, { icon: "next", cls: "main" }));

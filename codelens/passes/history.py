@@ -128,6 +128,10 @@ SUBJECT_CUES = {
     # fails
     "crash": ("fails", r"\bcrash(?:es|ed|ing)?\b"),
     "panic": ("fails", r"\bpanic(?:s|ked|king)?\b|\bsegfaults?\b|\bsegmentation fault\b"),
+    # memory errors: named a crash in 8 of 8 rows judged blind; an exception's or error's own name did in 7 of 22 (most were
+    # names in the code: a leak "on OutOfDirectMemoryError", throwOnError), so names stay out
+    "memory": ("fails", r"\bsig(?:abrt|segv|bus|fpe|ill)\b|\buse[- ]after[- ]free\b|\bdouble[- ]free\b|\bnull(?: pointer)? (?:deref\w*|reference)\b|"
+                        r"\bnullptr deref\w*|\bout[- ]of[- ]bounds\b|\b(?:stack|buffer|heap) overflow\b"),
     "exception": ("fails", r"\bexceptions?\b|\bthrows?\b|\bthrown\b|\bunhandled\b|\buncaught\b"),
     "error names": ("fails", r"\b(?:type|reference|key|attribute|index|value|runtime|syntax|assertion|import|name)error\b|\bnull ?pointer\b|\bnpe\b|\bcannot read propert|\bis not a function\b|\bundefined is not\b|\bis undefined\b|\bis null\b"),
     "fails": ("fails", r"\bfail(?:s|ed|ing|ure|ures)?\b"),
@@ -144,7 +148,12 @@ SUBJECT_CUES = {
                        r"entries|records?|index \w+)\b|\b(?:show|shows|showed|showing|display\w*|render\w*|return\w*|serv\w*|"
                        r"read(?:s|ing)?|use[sd]?|using|keep\w*) (?:a |the )?stale\b|\boutdated\b|\bout of date\b|\bout of sync\b"),
     "mismatch": ("wrong", r"\bmismatch(?:es|ed|ing)?\b|\bmis(?:calculat|count|report|label|pars|match|order|align|detect)\w*"),
-    "duplicate": ("wrong", r"\bduplicat(?:e|es|ed|ion)\b|\btwice\b|\bdouble[- ](?:count|submit|render|fire|call)\w*"),
+    # "duplicate" alone names no symptom: duplicate code, imports, keys or input far more often than a repeat someone saw
+    # (judged blind: 6 of 30 random rows, and two rules tried on fresh rows kept no better). What was seen twice still counts.
+    "twice": ("wrong", r"\b(?:show\w*|display\w*|render\w*|print\w*|log(?:s|ged|ging)?|sen[dt]\w*|fir(?:e|es|ed|ing)|emit\w*|count\w*|"
+                       r"charg\w*|list(?:s|ed|ing)?|dispatch\w*|notif\w*|email\w*|post(?:s|ed|ing)?|submit\w*)\b(?: \S+){0,4} twice\b|"
+                       r"\b(?:shown|displayed|rendered|printed|logged|sent|listed|counted|charged|emailed) (?:\S+ )?(?:twice|two times)\b|"
+                       r"\bdouble[- ](?:count|submit|charg)\w*"),
     "flicker": ("wrong", r"\bflicker(?:s|ing)?\b|\bjump(?:s|ing|y)\b"),
     "lost": ("wrong", r"\b(?:is|are|was|were|gets?|got|being|not|never|be) lost\b|\blos(?:e|es|ing) (?:data|state|focus|changes|input|messages?|events?)\b|\bdisappear(?:s|ed|ing)?\b|\bvanish(?:es|ed|ing)?\b"),
     # cost
@@ -152,6 +161,17 @@ SUBJECT_CUES = {
     "tokens": ("cost", r"\b(?:fewer|less|reduce[sd]?|reducing|save[sd]?|saving|cut(?:s|ting)?) (?:llm |prompt |input |output )?tokens?\b|\btoken (?:usage|count|budget|cost|spend)s?\b"),
 }
 _SUBJECT = {k: (s_, re.compile(p_)) for k, (s_, p_) in SUBJECT_CUES.items()}
+# what a cue does not count on, taken out of the subject before that cue is looked for. Judged blind on rows the rule had
+# not seen: "wrong" before a piece of code or text (a type, a link, a check, an error message) names the cause, and 1 of 11
+# such rows said the program gave a wrong result, against 9 of 10 of the rest; "mismatch" beside a type, hydration, a
+# warning or an error the fix throws said it 1 of 15 times, the rest 8 of 15.
+CUE_NOT = {
+    "wrong": r"\b(?:wrong|incorrect|erroneous)(?:ly)? (?:\S+ ){0,2}(?:links?|types?|typings?|annotations?|signatures?|credentials?|passwords?|"
+             r"descriptions?|docs?|docstrings?|documentation|comments?|operators?|comparisons?|conditions?|checks?|variables?|imports?|"
+             r"spelling|typos?|errs?|errors?|errno|messages?|warnings?)\b|\btypes?\b[^.]{0,60}\b(?:is|are|was|were) (?:wrong|incorrect)\b",
+    "mismatch": r"^.*\b(?:types?|typings?|hydration|warn\w*|throw\w*|reject\w*|raise\w*|\w*exceptions?|errors?|assert\w*)\b.*$",
+}
+_CUE_NOT = {k: re.compile(p_) for k, p_ in CUE_NOT.items()}
 # words for a cause, not for what went wrong: a race or an off-by-one ended in a crash, a hang, a leak or a wrong value,
 # and the subject seldom says which. Judged blind against the text of the commit: 8 of 30 "race" subjects and 1 of 3
 # "off by one" ones said the program gave a wrong result. They still tell a fix (fix_words), with no symptom.
@@ -185,7 +205,7 @@ def subject_cues(subject: str) -> list:
     low = subject.lower()
     if NOT_RUNTIME.search(low):
         return []
-    got = [k for k, (_, r) in _SUBJECT.items() if r.search(low)]
+    got = [k for k, (_, r) in _SUBJECT.items() if r.search(_CUE_NOT[k].sub(" ", low) if k in _CUE_NOT else low)]
     if TELLS.search(low) or TELLS_ERROR.search(low) or (ADDS_ERROR.search(low) and not re.search(r"(?:\b(?:not|never|no longer|stop\w*|avoid\w*|prevent\w*|instead of)\b|n't\b)[^.]{0,24}\b(?:throw|raise|error|fail)|\bfix\w*\b.{0,40}\b(?:raising|throwing)\b", low)):
         got = [k for k in got if k not in QUIET]
     if MEASURES.search(low):
@@ -247,7 +267,7 @@ def fix_words(subject: str) -> bool:
     # a strong cue (crash, hang, wrong) or a cause (a race); "error", a stale copy or a cost alone can be a feature
     if not NOT_RUNTIME.search(low) and any(rx.search(low) for rx in _CAUSE.values()):
         return True
-    return bool(set(subject_cues(low)) - QUIET - {"duplicate", "stale", "cost"})
+    return bool(set(subject_cues(low)) - QUIET - {"twice", "stale", "cost"})
 
 
 def symptoms_of(subject: str, ev: str = "") -> list:
@@ -268,7 +288,7 @@ def _labels():
 
     from .bodies import version
     pats = [version(), SUBJECT_CUES, NOT_RUNTIME.pattern, ADDS_ERROR.pattern, sorted(QUIET), TELLS.pattern, TELLS_ERROR.pattern, MEASURES.pattern,
-            FIX_RULES, NOT_PROGRAM.pattern, TEST_NAME.pattern, CAUSE_CUES]
+            FIX_RULES, NOT_PROGRAM.pattern, TEST_NAME.pattern, CAUSE_CUES, CUE_NOT]
     return hashlib.sha1(json.dumps(pats, sort_keys=True).encode()).hexdigest()[:8]
 
 # files nobody wrote by hand: their lines say nothing about a fix

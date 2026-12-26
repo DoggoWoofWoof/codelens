@@ -1,10 +1,10 @@
-"""Ask: a question a person brings to the code ("why is the report slow", "make ultra cheaper", "why does it hang"),
+"""Ask: a question a person brings to the code ("why is the report slow", "make atlas cheaper", "why does it hang"),
 answered with the places in the code that decide it.
 
 Real work arrives as a symptom, not a folder: slow, costly, never finishes, shows nothing, shows the wrong thing. Each
 symptom has a short list of things that cause it in every codebase (a model call and its options, a request with no
 time limit, a retry loop, a cache, an error caught and dropped, a loading state, a limit), and each of those leaves a
-mark in the text that a pattern can find. So this pass splits the question into a topic ("report", "ultra", found the
+mark in the text that a pattern can find. So this pass splits the question into a topic ("report", "atlas", found the
 way Focus finds a part) and symptoms, then reads only the topic's files for the marks the symptoms need, and lays them
 out in the order an engineer works the problem:
 

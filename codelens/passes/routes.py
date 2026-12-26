@@ -638,8 +638,8 @@ NAMELESS = {"src", "app", "apps", "lib", "libs", "api", "server", "client", "fro
 
 
 def kin(caller: str, server_file: str) -> int:
-    """A caller in frontend/src/lib/ultra/ most likely asks the server in ultra/: a client often adds a prefix the code
-    cannot see (`${ULTRA_URL}/api/sessions`), which leaves the bare path matching another server exactly. A distinctive
+    """A caller in frontend/src/lib/atlas/ most likely asks the server in atlas/: a client often adds a prefix the code
+    cannot see (`${ATLAS_URL}/api/sessions`), which leaves the bare path matching another server exactly. A distinctive
     folder name shared by both files outweighs that."""
     a = {x.lower() for x in caller.split("/")[:-1]} - NAMELESS
     b = {x.lower() for x in server_file.split("/")[:-1]} - NAMELESS

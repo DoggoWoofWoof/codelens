@@ -26,7 +26,7 @@ class AskTests(unittest.TestCase):
         cls.tp.close()
 
     def test_a_plain_word_is_not_a_question(self):
-        self.assertFalse(is_question("ultra"))
+        self.assertFalse(is_question("atlas"))
         self.assertTrue(is_question("make reports cheaper"))
 
     def test_cost_finds_the_model_options_and_the_library_knobs(self):
