@@ -53,6 +53,13 @@ LOOP = {"for_statement", "for_in_statement", "while_statement", "do_statement", 
 AWAIT = {"await", "await_expression"}
 EXIT = {"return_statement", "raise_statement", "throw_statement", "continue_statement", "break_statement", "return_expression"}
 NULL = {"none", "null", "nil", "null_literal", "undefined"}
+BINARY = {"binary_expression", "binary_operator", "comparison_operator"}
+BOUNDS = {"<", "<=", ">", ">="}
+ONE = re.compile(r"^1[uUlL]{0,3}$")
+# a call that frees, releases or drops what it is given (free, sdsfree, listRelease, buf.release(), g_object_unref)
+FREES = re.compile(r"free|release|destroy|unref|dispose|decrrefcount", re.I)
+# a call that frees and clears in one (git's FREE_AND_NULL, FFmpeg's av_freep, glib's g_clear_pointer, CPython's Py_CLEAR)
+FREES_AND_CLEARS = re.compile(r"free_?and_?null|freep$|^g_clear_|^py_clear$|^py_x?setref$", re.I)
 NUMBER = {"integer", "float", "number", "int_literal", "float_literal", "decimal_integer_literal", "decimal_floating_point_literal",
           "integer_literal", "float_literal", "number_literal"}
 HOOKS = {"useEffect", "useLayoutEffect", "useMemo", "useCallback", "useImperativeHandle"}
@@ -220,7 +227,7 @@ def _opt_family(key):
 def facts(node, src, skip) -> Counter:
     """What a stretch of code does, as counts of plain facts: the calls it makes, the options it passes them, its try and
     catch blocks (and the empty ones), its guards, null checks, awaits, loops and the calls inside them, numbers passed
-    to calls, and the dependencies given to hooks."""
+    to calls, the dependencies given to hooks, its bounds (< or <=), its + 1 and - 1, and pointers cleared after a free."""
     c = Counter()
     stack = [(node, False)]
     while stack:
@@ -233,6 +240,8 @@ def facts(node, src, skip) -> Counter:
             name = _name(n, src)
             if name:
                 c[f"call {name}"] += 1
+                if FREES_AND_CLEARS.search(name):
+                    c["free-null"] += 1
                 if in_loop:
                     c[f"inloop {name}"] += 1
                 for f in _families(name, _callee(n, src)):
@@ -304,10 +313,19 @@ def facts(node, src, skip) -> Counter:
             c["await"] += 1
         elif t == "optional_chain" or t in NULL or (t == "identifier" and _text(n, src, 12) == "undefined"):
             c["null-check"] += 1
-        elif t == "binary_expression":
+        elif t in BINARY:
             op = n.child_by_field_name("operator")
-            if op is not None and _text(op, src, 4) == "??":
-                c["null-check"] += 1
+            ops = [_text(op, src, 4)] if op is not None else [_text(k, src, 4) for k in n.children if not k.is_named]
+            for o in ops:
+                if o == "??":
+                    c["null-check"] += 1
+                elif o in BOUNDS:
+                    c[f"cmp {o}"] += 1                                    # a bound: < or <=, > or >=
+                elif o in ("+", "-") and any(x is not None and x.type in NUMBER and ONE.match(_text(x, src, 6))
+                                             for x in (n.child_by_field_name("left"), n.child_by_field_name("right"))):
+                    c["one"] += 1                                         # n + 1, len - 1
+        elif t in ("expression_statement", "assignment_statement") and _clears_after_free(n, src):
+            c["free-null"] += 1
         elif t == "unary_expression" and _text(n, src, 7) == "typeof ":
             c["fam check"] += 1
         elif t in FAMILY_NODES:
@@ -316,6 +334,44 @@ def facts(node, src, skip) -> Counter:
             if k.is_named:
                 stack.append((k, loop_here))
     return c
+
+
+def _clears_after_free(n, src) -> bool:
+    """`p = NULL` (or nil, null, None) within three statements of a call that frees, releases or drops that same `p`:
+    `free(t->buf); t->buf = NULL;`, `buf.release(); buf = null;`. Three, not one: a fix that only took out a call between
+    the two (curl's lock and unlock around a free) cleared nothing new, and read one back it seemed to."""
+    a = n if n.type == "assignment_statement" else next((k for k in n.named_children if k.type in ("assignment_expression", "assignment")), None)
+    right = a.child_by_field_name("right") if a is not None else None
+    if right is not None and right.type == "expression_list" and len(right.named_children) == 1:
+        right = right.named_children[0]
+    left = a.child_by_field_name("left") if a is not None else None
+    if right is None or right.type not in NULL or left is None:
+        return False
+    same = re.compile(rf"(?<![\w.>]){re.escape(_text(left, src))}(?!\w)")
+    prev, seen = n.prev_named_sibling, 0
+    while prev is not None and seen < 3:
+        if prev.type != "comment":
+            seen += 1
+            call = prev if prev.type in CALL else next((k for k in prev.named_children if k.type in CALL), None)
+            if call is not None and FREES.search(_name(call, src) or "") and same.search(_text(call, src, 400)):
+                return True
+        prev = prev.prev_named_sibling
+    return False
+
+
+def version() -> str:
+    """Changes when what a read sees as a move does (this file's code, its comments and docstrings left out): a repository
+    read with other moves holds none of the new ones, and `learn --stale` reads it again."""
+    import ast
+    import hashlib
+    from pathlib import Path
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    for n in ast.walk(tree):
+        body = getattr(n, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) \
+                and isinstance(body[0].value.value, str):
+            n.body = body[1:] or [ast.Pass()]
+    return hashlib.sha1(ast.dump(tree).encode()).hexdigest()[:8]
 
 
 def _empty_body(body, src) -> bool:
@@ -369,6 +425,16 @@ def diff(before: Counter, after: Counter) -> set:
             m.add("moved a call out of a loop")
     if up.get("fam lookup") and down.get("search"):
         m.add("replaced a list search with a lookup")
+    if up.get("free-null"):
+        m.add("cleared a pointer after freeing it")
+    if (up.get("cmp <=") and down.get("cmp <")) or (up.get("cmp >=") and down.get("cmp >")):
+        m.add("made a bound inclusive (< to <=)")
+    if (up.get("cmp <") and down.get("cmp <=")) or (up.get("cmp >") and down.get("cmp >=")):
+        m.add("made a bound strict (<= to <)")
+    if up.get("one"):
+        m.add("added a + 1 or - 1")
+    if down.get("one"):
+        m.add("removed a + 1 or - 1")
     vb, va = _values(before, "optval"), _values(after, "optval")
     for key in vb.keys() & va.keys():
         if vb[key] != va[key]:

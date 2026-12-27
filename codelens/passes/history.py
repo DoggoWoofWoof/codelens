@@ -18,9 +18,12 @@ Where it shows:
 from __future__ import annotations
 
 import functools
+import hashlib
+import itertools
 import re
 import shutil
 import subprocess
+import threading
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -400,6 +403,25 @@ def drop_reverted(rows):
     return rows
 
 
+COPY_TAGS = re.compile(r"^(\s*\[[^\]]{1,24}\])+\s*|^(auto-?port|back-?port|cherry-?pick(ed)?)\b[^:]{0,24}:\s*|(\s*\((#|gh-)\d+\))+\s*$", re.I)
+# [3.13] ..., Auto-port 4.1: ..., Backport to 1.x: ..., ... (GH-1234) (#1240)
+
+
+def drop_copies(rows):
+    """A fix picked onto other branches (a backport) is one fix: counted once per branch, a repository that keeps four
+    release branches gave every backported fix four rows (openssl 63% of its fix rows, nats-server 52%), and the tests
+    took the copies for agreeing evidence. A copy changes the same lines, or names the same subject (its branch tag and
+    pull request numbers aside) on the same functions; the first read is kept."""
+    seen = set()
+    for x in rows:
+        keys = {k for k in (("lines", x.get("same")), ("subject", COPY_TAGS.sub("", x["subject"]).lower(), tuple(x.get("targets") or ())))
+                if k[-1]}
+        if keys & seen and x["kind"] != "noise":
+            x["kind"], x["why"] = "noise", "copy"
+        seen |= keys
+    return rows
+
+
 def role(path: str) -> str:
     """What kind of file a change touched, from its path: the parts a feature usually spans."""
     from .tour import is_test
@@ -432,16 +454,26 @@ def mine_git(root, n=3000, paths=None, relative=True, branches=False):
     args = [f"-n{n}", "--no-merges"] + (["--branches"] if branches else [])
     if paths:
         args += ["--full-diff", "--", *paths]   # the commits that touched these, read whole: a feature's other files count
-    text = _git_log(root, ["-U0", "--no-ext-diff", "-p"], args, relative)
-    return None if text is None else _parse(text)
+    lines = _git_lines(root, ["-U0", "--no-ext-diff", "-p"], args, relative)
+    if lines is None:
+        return None
+    try:
+        return drop_copies(_parse(lines))
+    except _Unread:
+        return None
 
 
 def patches(root, shas, relative=True):
     """The same reading, for chosen commits only (a question page reads the few it shows, not the whole history)."""
     if not shas:
         return []
-    text = _git_log(root, ["-U0", "--no-ext-diff", "-p", "--no-walk=unsorted"], list(shas), relative)
-    return [] if text is None else _parse(text)
+    lines = _git_lines(root, ["-U0", "--no-ext-diff", "-p", "--no-walk=unsorted"], list(shas), relative)
+    if lines is None:
+        return []
+    try:
+        return _parse(lines)
+    except _Unread:
+        return []
 
 
 def names(root, n=3000, paths=None, relative=True):
@@ -469,15 +501,53 @@ def names(root, n=3000, paths=None, relative=True):
     return drop_reverted(out)
 
 
-def _git_log(root, how, args, relative):
-    git = shutil.which("git")
-    if not git:
-        return None
+def _log_cmd(git, root, how, args, relative):
     # --no-textconv: never a repository's converters (Git for Windows turns every PDF into text with one, which can hang
     # and, killed at the time limit, leave the pipe open forever)
     cmd = [git, "-C", str(root), "log", "--format=%x1e%H%x1f%ad%x1f%an%x1f%s%x1f%b%x1d", "--date=short", "--no-color", "--no-textconv", *how]
-    cmd += ["--relative"] if relative else []
-    cmd += args
+    return cmd + (["--relative"] if relative else []) + list(args)
+
+
+class _Unread(Exception):
+    """git stopped before its output ended: it failed, or ran past the time limit."""
+
+
+def _git_lines(root, how, args, relative, timeout=900):
+    """The same output a line at a time, never held whole: 3000 commits with their diffs can pass a gigabyte, and held
+    as bytes, as text and split into commits that took 5.5 GB. The lines end without their newline. Raises _Unread once
+    they run out if git failed or ran past `timeout` seconds. None when git is missing."""
+    git = shutil.which("git")
+    if not git:
+        return None
+    cmd = _log_cmd(git, root, how, args, relative)
+
+    def read():
+        try:
+            run = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            raise _Unread from e
+        late = threading.Timer(timeout, run.kill)
+        late.start()
+        try:
+            for raw in run.stdout:
+                yield (raw[:-1] if raw.endswith(b"\n") else raw).decode("utf-8", "replace")
+            if run.wait() != 0:
+                raise _Unread
+        finally:
+            late.cancel()
+            if run.poll() is None:
+                run.kill()
+            run.stdout.close()
+            run.wait()
+    return read()
+
+
+def _git_log(root, how, args, relative):
+    """git log's output whole, for small reads (the files each commit touched, no diffs). None when git is missing."""
+    git = shutil.which("git")
+    if not git:
+        return None
+    cmd = _log_cmd(git, root, how, args, relative)
     try:
         run = subprocess.run(cmd, capture_output=True, timeout=900)
     except (OSError, subprocess.SubprocessError):
@@ -492,18 +562,39 @@ def _split(block):
     return sha, date, author, subj.strip(), msg.strip(), rest
 
 
-def _parse(text):
-    """Commits from `git log -p -U0` output in the format above."""
+def _commits(lines):
+    """Each commit in _git_log's format from its lines: (sha, date, author, subject, body, its diff's lines). The diff's
+    lines are read from `lines` as they are used, so one commit's diff is never held whole either."""
+    at = 0
+
+    def which(ln):
+        nonlocal at
+        at += ln.startswith("\x1e")
+        return at
+    for k, group in itertools.groupby(lines, which):
+        if not k:
+            continue                                     # before the first commit
+        head = []
+        for ln in group:
+            head.append(ln)
+            if "\x1d" in ln:
+                break
+        sha, date, author, subj, msg, rest = _split("\n".join(head)[1:])
+        yield sha, date, author, subj, msg, itertools.chain([rest], group)
+
+
+def _parse(lines):
+    """Commits from `git log -p -U0` output in the format above, given as its lines (or whole, as text)."""
     from .ask import COMPILED
     from .bodies import evidence
     from .explainback import shape
     out = []
-    for block in text.split("\x1e")[1:]:
-        sha, date, author, subj, msg, body = _split(block)
+    for sha, date, author, subj, msg, diff in _commits(lines.split("\n") if isinstance(lines, str) else lines):
         allf, files, lens, shown, targets, path, status = [], [], Counter(), [], Counter(), None, {}
         plus = minus = born = 0
+        same = hashlib.md5()                       # the changed lines themselves: a copy on another branch has the same
         took, put = {}, set()                      # forms of lever lines taken out, and of lines put in
-        for ln in body.split("\n"):
+        for ln in diff:
             if ln.startswith("diff --git "):
                 m = re.match(r"diff --git a/(.*?) b/(.*)$", ln)
                 p_ = m[2] if m else None
@@ -529,6 +620,7 @@ def _parse(text):
                 continue
             if not ln or ln[0] not in "+-" or ln.startswith(("+++", "---")):
                 continue
+            same.update(f"{path.rsplit('/', 1)[-1]}{ln[0]}{ln[1:].strip()}\n".encode("utf-8", "replace"))
             if ln[0] == "+":
                 plus += 1
                 if TARGET.match(ln[1:].strip()):
@@ -558,7 +650,8 @@ def _parse(text):
         out.append({"sha": sha, "date": date, "subject": subj[:160], "kind": kind, "label": label, "guess": guess, "why": why,
                     "files": files[:12], "status": status,
                     "roles": sorted({role(f) for f in allf} - {"other"}), "targets": [t for t, _ in targets.most_common(8)],
-                    "symptoms": symptoms_of(subj, ev), "body": ev, "lenses": dict(lens.most_common()), "lines": shown, "gone": gone})
+                    "symptoms": symptoms_of(subj, ev), "body": ev, "lenses": dict(lens.most_common()), "lines": shown, "gone": gone,
+                    "same": same.hexdigest()[:12] if plus + minus else ""})
     return drop_reverted(out)
 
 
@@ -1003,10 +1096,12 @@ def _z(a, n_s, c, rn):
     return lor / math.sqrt(1 / (a + .5) + 1 / (b + .5) + 1 / (c + .5) + 1 / (d + .5))
 
 
-def _scores(units, labels, allowed, want=None):
-    """(symptom, move) -> [sum of z, units that could tell, k, n, other k, other n, units for, units against] over the
-    units, each counted once, whatever its size. A unit tells about a link when the symptom's fixes and the other fixes
-    changed at least MIN_LINK_FUNCS functions each and the move was made at all. `want`: only these links."""
+def _scores(units, labels, allowed, want=None, pooled=False):
+    """(symptom, move) -> [sum of z, units that could tell, k, n, other k, other n, units for, units against, spread]
+    over the units, each counted once, whatever its size. A unit tells about a link when the symptom's fixes and the
+    other fixes changed at least MIN_LINK_FUNCS functions each and the move was made at all. `want`: only these links.
+    `pooled`: every unit tells, however few its fixes, and adds how many more of them made the move than its share
+    (and that count's spread) instead of a z: the stratified count, for labels too rare for any one unit to say much."""
     out = {}
     by_s = {}
     for s_, m in want or ():
@@ -1015,7 +1110,8 @@ def _scores(units, labels, allowed, want=None):
         sm, sf = _by_symptom([(l[i], f, ms) for i, (_, f, ms) in enumerate(rows)])
         for s_, n_s in sf.items():
             rn = fn - n_s
-            if s_ in NO_LINK or n_s < MIN_LINK_FUNCS or rn < MIN_LINK_FUNCS:
+            gate = 1 if pooled else MIN_LINK_FUNCS
+            if s_ in NO_LINK or n_s < gate or rn < gate:
                 continue
             row = sm.get(s_) or {}
             for m in (by_s.get(s_, ()) if want is not None else (x for x in mv if x in allowed)):
@@ -1023,11 +1119,15 @@ def _scores(units, labels, allowed, want=None):
                 c = max(0, mv.get(m, 0) - a)
                 if a + c == 0:
                     continue
-                z = _z(a, n_s, c, rn)
                 e = out.get((s_, m))
                 if e is None:
-                    e = out[(s_, m)] = [0.0, 0, 0, 0, 0, 0, 0, 0]
-                e[0] += z
+                    e = out[(s_, m)] = [0.0, 0, 0, 0, 0, 0, 0, 0, 0.0]
+                if pooled:                       # its fixes' share of the functions that made the move, and its spread
+                    nn, mm = n_s + rn, a + c
+                    e[0] += a - n_s * mm / nn
+                    e[8] += n_s * rn * mm * (nn - mm) / (nn * nn * (nn - 1))
+                else:
+                    e[0] += _z(a, n_s, c, rn)
                 e[1] += 1
                 e[2] += a
                 e[3] += n_s
@@ -1038,7 +1138,7 @@ def _scores(units, labels, allowed, want=None):
     return out
 
 
-def _tested(groups, need):
+def _tested(groups, need, pooled=False):
     """The shuffle test for links scored within each group of units (one group of every repository; or, per repository,
     its older and newer half). A link's score is the sum of its units' z over the square root of their number; its
     spread by luck is measured over SHUFFLES rounds with each unit's symptoms shuffled among its own fixes (which keeps
@@ -1046,6 +1146,7 @@ def _tested(groups, need):
     the real score lies above that spread, in spreads. Links with at least MIN_K functions and `need` units for are
     tested. The whole test also runs CALIBRATE times on data whose symptoms are shuffled, where there is nothing to find;
     the cut is the lowest score at which those runs pass, on average, at most FDR as many links as the real data does.
+    `pooled`: scored by the stratified count (see _scores), every unit telling however small.
     Returns ({(group, symptom, move): entry}, used set, links passed by luck per run, links tested)."""
     import math
     import random
@@ -1069,12 +1170,14 @@ def _tested(groups, need):
         return out
 
     def score(e):
+        if pooled:
+            return e[0] / math.sqrt(e[8]) if e[8] > 0 else 0.0
         return e[0] / math.sqrt(e[1]) if e[1] else 0.0
 
     def run(labels):
         found, cands = {}, {}
         for gi, (units, ls) in enumerate(zip(groups, labels)):
-            sc = _scores(units, ls, allowed[gi])
+            sc = _scores(units, ls, allowed[gi], pooled=pooled)
             found[gi] = sc
             cands[gi] = [k for k, e in sc.items() if e[2] >= MIN_K and e[6] >= need and e[6] > e[7] and score(e) > 0]
         luck = {(gi, s_, m): [] for gi, ks in cands.items() for s_, m in ks}
@@ -1082,7 +1185,7 @@ def _tested(groups, need):
             for gi, ls in enumerate(shuffled(labels)):
                 if not cands[gi]:
                     continue
-                sc = _scores(groups[gi], ls, allowed[gi], want=cands[gi])
+                sc = _scores(groups[gi], ls, allowed[gi], want=cands[gi], pooled=pooled)
                 for s_, m in cands[gi]:
                     luck[(gi, s_, m)].append(score(sc[(s_, m)]) if (s_, m) in sc else 0.0)
         tested = {}
@@ -1132,22 +1235,88 @@ def _key(inn, *extra):
                                     *extra], default=str).encode()).hexdigest()[:12]
 
 
+FAMILY = 0.1     # of the smaller's calls, made by the two repositories alone: past it, the two are one codebase
+
+
+def families(inn: dict) -> list:
+    """The repositories read, grouped by codebase. A fork and its parent (valkey and redis; neovim, which ports vim's
+    patches, and vim) share their code: a link both show is one codebase's, not two, and a ported fix is one fix. Two
+    are one codebase when the functions their fixes and other commits call that no other repository calls are FAMILY of
+    the smaller one's calls (and ten at least): on 75 repositories those two pairs shared 18% and 11%; the next, two
+    date libraries over the same Date API, 7%."""
+    calls = {}
+    for name, r in inn.items():
+        got = set()
+        for x in _fix_parts(r) + [r.get("other") or {}]:
+            c = x.get("commits") or {}
+            got |= {m.split(" call ", 1)[1] for m in [*(c.get("moves") or []), *(x.get("moves") or {})] if " call " in m}
+        calls[name] = got
+    who = defaultdict(list)
+    for name, got in calls.items():
+        for f in got:
+            who[f].append(name)
+    root = {n: n for n in inn}
+
+    def top(n):
+        while root[n] != n:
+            n = root[n]
+        return n
+    for (a, b), k in Counter(tuple(sorted(v)) for v in who.values() if len(v) == 2).items():
+        if k >= max(10, FAMILY * min(len(calls[a]), len(calls[b]))):
+            root[top(b)] = top(a)
+    out = defaultdict(list)
+    for n in sorted(inn):
+        out[top(n)].append(n)
+    return list(out.values())
+
+
+PORT = re.compile(r"^(?:\w+-)?patch:?\s*v?\d[\w.,{}]*:\s*", re.I)    # vim-patch:9.1.0123: / patch 9.1.0123:
+
+
+def _ported(subject: str) -> str:
+    """A fix's subject as a port of it to another codebase reads too: its patch number, branch tag and pull request
+    numbers aside."""
+    return re.sub(r"\W+", " ", COPY_TAGS.sub("", PORT.sub("", subject or "")).lower()).strip()
+
+
+def _codebases(inn: dict, label) -> list:
+    """Each codebase's fix rows (families) as units: (label(symptoms, [subject, body]), functions, {move: functions}),
+    label None leaving a row out. A fix another repository of the codebase holds already (a port, by its subject) is
+    counted once."""
+    per = []
+    for fam in families(inn):
+        rows, seen = [], set()
+        for name in fam:
+            mine = set()
+            for x in _fix_parts(inn[name]):
+                c = x.get("commits") or {}
+                names = c.get("moves") or []
+                for syms, fn, ms, *sub in c.get("rows") or []:
+                    p = _ported(sub[0]) if sub and sub[0] else ""
+                    if len(p) > 25 and p in seen:
+                        continue
+                    mine.add(p)
+                    got = label(syms, sub)
+                    if got is not None:
+                        rows.append((got, fn, {names[i]: k for i, k in ms}))
+            seen |= mine
+        per.append(_units(rows))
+    return per
+
+
 def move_links(inn: dict, old=None) -> dict:
     """symptom -> move -> whether fixes for that symptom made the move more often than the other fixes did, counted over
     the functions they changed, in every repository read (_tested: each repository's z counts once; luck measured by
     shuffling symptoms; the cut set where shuffled data passes at most FDR as many links). A link used held in at least
     MIN_MOVE_REPOS repositories and in more than not. '~shuffled' holds the counts. Links that held in fewer than two repositories are not kept. Kept from `old` while the
-    repositories are unchanged."""
-    key = _key(inn)
+    repositories are unchanged. A fork and its parent count as one repository (families)."""
+    key = _key(inn, "codebases", FAMILY)
     if old and (old.get("~shuffled") or {}).get("key") == key:
         return old
-    per = []
     for r in inn.values():
-        rows = _fix_rows(r)
-        if not rows and _fix_counts(r)[1]:
+        if not _fix_rows(r) and _fix_counts(r)[1]:
             return {"~shuffled": {"key": key, "used": 0, "why": "a repository was read by an older version: read it again"}}
-        per.append(_units(rows))
-    out, used, luck, tested = _tested([per], MIN_MOVE_REPOS)
+    out, used, luck, tested = _tested([_codebases(inn, _relabel)], MIN_MOVE_REPOS)
     sh = _summary(key, len(used), luck, tested)
     links = {}
     for (_, s_, m), e in out.items():
@@ -1230,20 +1399,15 @@ def causes_of(subject: str, ev: str = "") -> list:
 
 def cause_links(inn: dict, old=None) -> dict:
     """cause -> move: as move_links, with each fix labelled by the causes it names instead of its symptoms, and tested
-    on its own (shuffled within each repository, its own count of luck). Kept from `old` while nothing changed."""
-    key = _key(inn, "causes", {k: r for k, (_, r) in CAUSES.items()})
+    on its own (shuffled within each repository, its own count of luck). Causes are named rarely (a repository has a
+    few off-by-ones in 3000 commits), so the test is pooled: every repository's few fixes count, where move_links waits
+    for 15 functions in one. On 65 repositories it passed 28 links against 2.6 by luck; waiting, 15 against 0.8, and
+    none for use after free. Kept from `old` while nothing changed. A fork and its parent count as one (families)."""
+    key = _key(inn, "causes", {k: r for k, (_, r) in CAUSES.items()}, "pooled", "codebases", FAMILY)
     if old and (old.get("~shuffled") or {}).get("key") == key:
         return old
-    per = []
-    for r in inn.values():
-        rows = []
-        for x in _fix_parts(r):
-            c = x.get("commits") or {}
-            names = c.get("moves") or []
-            rows += [(causes_of(sub[0], sub[1] if len(sub) > 1 else ""), fn, {names[i]: k for i, k in ms})
-                     for syms, fn, ms, *sub in c.get("rows") or [] if sub and sub[0]]
-        per.append(_units(rows))
-    out, used, luck, tested = _tested([per], MIN_MOVE_REPOS)
+    per = _codebases(inn, lambda syms, sub: causes_of(sub[0], sub[1] if len(sub) > 1 else "") if sub and sub[0] else None)
+    out, used, luck, tested = _tested([per], MIN_MOVE_REPOS, pooled=True)
     sh = _summary(key, len(used), luck, tested)
     links = {}
     for (_, c_, m), e in out.items():
@@ -1354,6 +1518,15 @@ def held_out(h: dict, inn: dict, part="sym_lens", keep=None) -> dict:
     return {"symptoms": out, "repos": len(fits)}
 
 
+READER = 3      # bumped when the reading changes, so `learn --stale` reads again: 2, a backported fix counts once; 3, ported too
+
+
+def reader():
+    """What a repository was read with: this reading and these moves. One read with others is read again."""
+    from .moves import version
+    return f"{READER}.{version()}"
+
+
 def learn_dir(root, name, n=3000, relative=True, extra=None, dry=False):
     """Read one repository's history, check it, and keep its counts in the memory file under `name` (replacing an earlier
     read of it, so reading again never counts twice). It goes into the shared counts only if it passes judge; then the
@@ -1385,7 +1558,7 @@ def learn_dir(root, name, n=3000, relative=True, extra=None, dry=False):
         if old.get("accepted") and status == "held":
             status, why = "in", [f"accepted by you ({'; '.join(why)})"]
         repos[name] = {**{k: v for k, v in old.items() if k in ("accepted", "pushed")}, "status": status, "why": why,
-                       **(extra or {}), **(rep if status != "skipped" else {k: rep[k] for k in ("commits_read", "kinds", "noise")})}
+                       "read": reader(), **(extra or {}), **(rep if status != "skipped" else {k: rep[k] for k in ("commits_read", "kinds", "noise")})}
         rebuild(h)
         r = repos[name]
         out = {"repo": name, "status": status, "why": why, "kinds": rep["kinds"], "noise": rep["noise"],
@@ -1518,17 +1691,42 @@ def _retry(cmd, timeout, tries=3, wait=20, before=None):
     return r
 
 
-def learn_repos(names, n=3000, again=False, say=print, dry=False, wait=20):
+STEP = 1000      # commits fetched at a time: a dropped connection costs one step and its tries, not the whole clone
+
+
+def _clone(gh, name, dest, n, wait):
+    """A shallow bare clone of the last n commits of every branch, fetched STEP commits at a time: the first STEP with
+    the clone, then fetched again a step deeper until n or the whole history is in. Each step is tried again on its own,
+    over HTTP/1.1 after the first try (a large repository needed it when HTTP/2 streams kept being cancelled)."""
+    first = min(n, STEP)
+    r = _retry(lambda k: [gh, "repo", "clone", name, str(dest), "--", "--bare", "--quiet", "--no-tags", f"--depth={first}",
+                          "--no-single-branch"] + (["-c", "http.version=HTTP/1.1"] if k else []),
+               1800, wait=wait, before=lambda: remove(dest))     # every branch, as a local read sees
+    git, got = shutil.which("git") or "git", first
+    while r.returncode == 0 and got < n:
+        shallow = subprocess.run([git, "-C", str(dest), "rev-parse", "--is-shallow-repository"], capture_output=True, timeout=60)
+        if shallow.stdout.strip() != b"true":
+            break                                                  # the whole history is in
+        got = min(n, got + STEP)              # --depth from every tip, as one clone of n counts it (--deepen counts from the edge)
+        r = _retry(lambda k: [git, "-C", str(dest)] + (["-c", "http.version=HTTP/1.1"] if k else []) +
+                   ["fetch", "--quiet", "--no-tags", "--update-head-ok", f"--depth={got}", "origin", "+refs/heads/*:refs/heads/*"],
+                   1800, wait=wait)
+    return r
+
+
+def learn_repos(names, n=3000, again=False, say=print, dry=False, wait=20, _last=False):
     """Only the repositories named (owner/name), one at a time: a shallow bare clone of the last n commits of every branch
     into a temporary folder, read and checked, then deleted. Only the counts of what passes stay, in the memory file. A
-    repository read before and not pushed to since is skipped (unless `again`). Never a whole organization: name each."""
+    repository read before and not pushed to since is skipped (unless `again`, or it was read with other moves). Never a
+    whole organization: name each."""
     import json
     import tempfile
     from .explainback import load
     gh = shutil.which("gh")
     if not gh:
         raise RuntimeError("Reading a GitHub repository needs the GitHub CLI: install it (https://cli.github.com) and run `gh auth login`.")
-    seen = (load().get("history") or {}).get("repos") or {}
+    seen, mv = (load().get("history") or {}).get("repos") or {}, reader()
+    seen = {k: {x: r[x] for x in ("status", "pushed", "read") if x in r} for k, r in seen.items()}   # not the whole memory all run
     done, failed = [], []
     for i, want in enumerate(names, 1):
         tag = f"[{i}/{len(names)}] {want}"
@@ -1544,16 +1742,13 @@ def learn_repos(names, n=3000, again=False, say=print, dry=False, wait=20):
         if was.get("status") == "dropped":
             say(f"{tag}: dropped earlier, not read")
             continue
-        if not again and was.get("pushed") == pushed and "status" in was:
-            say(f"{tag}: read before, nothing pushed since")
+        if not again and was.get("pushed") == pushed and "status" in was and (was.get("read") == mv or was["status"] == "skipped"):
+            say(f"{tag}: read before, nothing pushed since")             # read another way: read again
             continue
         tmp = Path(tempfile.mkdtemp(prefix="codelens-learn-"))
         try:
             dest = tmp / "repo.git"
-            r = _retry(lambda k: [gh, "repo", "clone", name, str(dest), "--", "--bare", "--quiet", "--no-tags", f"--depth={n}",
-                                  "--no-single-branch"] + (["-c", "http.version=HTTP/1.1"] if k else []),
-                       1800, wait=wait, before=lambda: remove(dest))   # every branch, as a local read sees; tried again over
-            # HTTP/1.1, which a large repository needed when HTTP/2 streams kept being cancelled
+            r = _clone(gh, name, dest, n, wait)
             if r.returncode != 0:
                 say(f"{tag}: could not clone ({r.stderr.decode('utf-8', 'replace').strip()[:120]})")
                 failed.append(want)
@@ -1568,6 +1763,10 @@ def learn_repos(names, n=3000, again=False, say=print, dry=False, wait=20):
             say(f"{tag}: took too long, left out")
         finally:
             remove(tmp)
+    if failed and not _last:                     # a connection that dropped for minutes: each tried once more, at the end
+        say(f"Trying again, once: {' '.join(failed)}")
+        time.sleep(wait * 3)
+        return done + learn_repos(failed, n, again, say, dry, wait, _last=True)
     if failed:
         say(f"Not read, the connection failed {len(failed)} time(s) over: {' '.join(failed)}. What the memory held for them "
             "before is kept; run again with just these to read them.")

@@ -152,6 +152,49 @@ class HistoryTest(unittest.TestCase):
         self.assertIn("added option timeout to get()", fix["moves"])
         self.assertIn("moves", big)                              # others are read too, to compare against
 
+    def test_a_fix_picked_onto_another_branch_counts_once(self):
+        from codelens.passes.history import mine_git
+        r = self.root
+        main = subprocess.run([GIT, "-C", str(r), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True).stdout.strip()
+        (r / "report.py").write_text("import requests\n\ndef load():\n    return requests.get('http://x', timeout=30)\n")
+        run(r, "commit", "-qam", "Fix the report read giving up too soon (#41)")
+        run(r, "checkout", "-q", "-b", "rel", "HEAD~2")           # a release branch: the fix picked onto it as it is
+        run(r, "cherry-pick", "-x", "--allow-empty", "@{-1}")
+        run(r, "checkout", "-q", "-b", "old", "HEAD~2")           # an older one: picked by hand, other lines, tagged
+        (r / "report.py").write_text("import requests\n\ndef load():\n    return requests.get('http://x', timeout=30)\n")
+        run(r, "commit", "-qam", "[1.x] Fix the report read giving up too soon (#43)")
+        run(r, "checkout", "-q", main)
+        (r / "extra.py").write_text((r / "extra.py").read_text().replace("return x + 3\n", "return x + 30\n", 1))
+        run(r, "commit", "-qam", "Fix the report read giving up too soon")     # the same words on another function: its own fix
+        for s in ("Docs: how to run", "Docs: how to test"):                    # no code lines: never a copy of each other
+            (r / "README.md").write_text(s + "\n")
+            run(r, "add", ".")
+            run(r, "commit", "-qm", s)
+        rows = mine_git(r, 50, branches=True)
+        fix = [x for x in rows if "report read" in x["subject"]]
+        self.assertEqual(len(fix), 4)
+        self.assertEqual(sorted(x["why"] or "" for x in fix), ["", "", "copy", "copy"])
+        from codelens.passes.history import COPY_TAGS
+        for s in ("Auto-port 4.1: Fix the read (#7)", "Backport to 1.x: Fix the read", "[3.13] Fix the read (GH-5) (#9)", "cherry-pick: Fix the read"):
+            self.assertEqual(COPY_TAGS.sub("", s), "Fix the read", s)
+        self.assertEqual(COPY_TAGS.sub("", "Port the reader to Go: a rewrite"), "Port the reader to Go: a rewrite")
+        self.assertEqual({tuple(x["targets"]) for x in fix if x["why"] != "copy"}, {("report.py::load",), ("extra.py::part3",)})
+        self.assertTrue(all(x["why"] != "copy" for x in rows if x["subject"].startswith("Docs")))
+        self.assertEqual(len({x["same"] for x in fix if x["targets"] == ["report.py::load"]}), 2)   # picked as is, and by hand
+
+    def test_a_history_is_read_a_line_at_a_time_and_reads_the_same(self):
+        from codelens.passes import history as H
+        r = self.root
+        (r / "report.py").write_text("import requests\n\ndef load():\n    return requests.get('http://x', timeout=30)\n")
+        run(r, "commit", "-qam", "Fix the report read giving up too soon\n\nIt hung forever.\n\x1d is not the end")
+        how, args = ["-U0", "--no-ext-diff", "-p"], ["-n50", "--no-merges"]
+        lines = H._git_lines(r, how, args, True)
+        self.assertFalse(isinstance(lines, (str, list)))            # a generator: nothing is read until it is used
+        whole = H._git_log(r, how, args, True)
+        self.assertEqual(H._parse(lines), H._parse(whole))
+        self.assertIsNone(H.mine_git(r / "nowhere", 50))           # git failed: no rows, as before
+        self.assertEqual(H.patches(r / "nowhere", ["abc"]), [])
+
     def test_a_commit_body_is_read_kept_and_labelled(self):
         from codelens.passes.history import mine_git
         r = self.root
@@ -330,6 +373,31 @@ class MovesTest(unittest.TestCase):
         self.assertEqual(of_files(a, a, ".tsx"), set())          # the same code makes no move
         self.assertEqual(of_files(b"x", b"y", ".txt"), set())    # a language without a grammar makes none either
 
+    def test_bounds_one_offs_and_a_pointer_cleared_after_a_free_are_moves(self):
+        from codelens.passes.moves import grammar, of_files
+        if grammar(".c") is None:
+            self.skipTest("tree_sitter_c is not installed")
+        self.assertEqual(of_files(b"void f(char *b, int n){ for (int i = 0; i < n; i++) b[i] = 0; }",
+                                  b"void f(char *b, int n){ for (int i = 0; i <= n; i++) b[i] = 0; }", ".c"), {"made a bound inclusive (< to <=)"})
+        self.assertEqual(of_files(b"int f(int n){ return n >= 0; }", b"int f(int n){ return n > 0; }", ".c"), {"made a bound strict (<= to <)"})
+        self.assertEqual(of_files(b"void f(char *b, int n){ b[n] = 0; }", b"void f(char *b, int n){ b[n - 1] = 0; }", ".c"), {"added a + 1 or - 1"})
+        self.assertEqual(of_files(b"void f(int n){ x = n << 1; }", b"void f(int n){ x = n << 2; }", ".c"), set())     # a shift is no bound
+        self.assertIn("cleared a pointer after freeing it", of_files(b"void f(T *t){ free(t->b); use(t); }",
+                                                                    b"void f(T *t){ free(t->b); t->b = NULL; use(t); }", ".c"))
+        self.assertIn("cleared a pointer after freeing it", of_files(b"void f(T *t){ free(t->b); }", b"void f(T *t){ FREE_AND_NULL(t->b); }", ".c"))
+        self.assertNotIn("cleared a pointer after freeing it", of_files(b"void f(T *t){ use(t); }", b"void f(T *t){ use(t); t->b = NULL; }", ".c"))
+        self.assertNotIn("cleared a pointer after freeing it", of_files(b"void f(T *t){ free(t->b); lock(); t->b = NULL; }",
+                                                                       b"void f(T *t){ free(t->b); t->b = NULL; }", ".c"))   # cleared before too
+        self.assertNotIn("cleared a pointer after freeing it", of_files(b"void f(T *t){ free(t->a); }",
+                                                                       b"void f(T *t){ free(t->a); t->b = NULL; }", ".c"))   # another pointer
+        self.assertIn("cleared a pointer after freeing it", of_files(b"void f(T *t){ free(t->b); t->n = 0; }",
+                                                                    b"void f(T *t){ free(t->b); t->n = 0; t->b = NULL; }", ".c"))
+        self.assertIn("cleared a pointer after freeing it", of_files(b"class A { void f(){ buf.release(); g(); } }",
+                                                                    b"class A { void f(){ buf.release(); buf = null; g(); } }", ".java"))
+        self.assertEqual(of_files(b"function f(a){ return a.length > 0 ? a[a.length] : null }",
+                                  b"function f(a){ return a.length >= 1 ? a[a.length - 1] : null }", ".ts"),
+                         {"added a + 1 or - 1", "made a bound inclusive (< to <=)"})
+
     def test_sites(self):
         from codelens.passes.moves import sites
         src = b"async function a(){\n  for (const x of xs) { await save(x) }\n  fetch(u);\n  fetch(v, { signal });\n  try { g() } catch (e) {}\n}"
@@ -364,6 +432,58 @@ class FixMovesTest(unittest.TestCase):
         with mock.patch.object(history.subprocess, "run", side_effect=[drop, ok]) as run:   # a later try may ask differently
             history._retry(lambda k: ["gh"] + (["-c", "http.version=HTTP/1.1"] if k else []), 10, wait=0)
         self.assertEqual([c.args[0] for c in run.call_args_list], [["gh"], ["gh", "-c", "http.version=HTTP/1.1"]])
+
+    def test_a_clone_is_fetched_a_step_at_a_time_and_a_dropped_step_alone_is_tried_again(self):
+        from pathlib import Path
+        from codelens.passes import history
+        ok = subprocess.CompletedProcess([], 0, b"", b"")
+        drop = subprocess.CompletedProcess([], 128, b"", b"error: RPC failed; curl 18 transfer closed with outstanding read data remaining")
+        shallow = subprocess.CompletedProcess([], 0, b"true\n", b"")
+        whole = subprocess.CompletedProcess([], 0, b"false\n", b"")
+        with mock.patch.object(history.subprocess, "run", side_effect=[ok, shallow, drop, ok, shallow, ok]) as run, \
+                mock.patch.object(history, "remove"):
+            self.assertEqual(history._clone("gh", "a/x", Path("d"), 3000, wait=0).returncode, 0)
+        cmds = [c.args[0] for c in run.call_args_list]
+        self.assertIn("--depth=1000", cmds[0])                                        # the clone brings the first step
+        self.assertEqual([next(a for a in c if a.startswith("--depth=")) for c in cmds if "fetch" in c],
+                         ["--depth=2000", "--depth=2000", "--depth=3000"])           # each step from every tip; the dropped one again
+        self.assertIn("http.version=HTTP/1.1", cmds[3])                              # its second try over HTTP/1.1
+        with mock.patch.object(history.subprocess, "run", side_effect=[ok, whole]) as run, mock.patch.object(history, "remove"):
+            history._clone("gh", "a/x", Path("d"), 3000, wait=0)
+        self.assertEqual(run.call_count, 2)                                           # a short history is whole after one step
+
+    def test_a_repository_read_another_way_is_read_again_even_if_nothing_was_pushed(self):
+        import json
+        from codelens.passes import explainback, history
+        self.assertRegex(history.reader(), r"^\d+\.[0-9a-f]{8}$")
+        view = subprocess.CompletedProcess([], 0, json.dumps({"nameWithOwner": "a/x", "pushedAt": "t1"}).encode(), b"")
+        for was, read in (({"moves": history.reader().split(".")[1]}, True), ({"read": "1." + history.reader().split(".")[1]}, True),
+                          ({"read": history.reader()}, False)):
+            mem = {"history": {"repos": {"a/x": {"status": "in", "pushed": "t1", **was}}}}
+            with mock.patch.object(explainback, "load", return_value=mem), mock.patch.object(history, "_retry", return_value=view), \
+                    mock.patch.object(history, "_clone", return_value=subprocess.CompletedProcess([], 0, b"", b"")), \
+                    mock.patch.object(history, "learn_dir", return_value={"status": "in", "kinds": {}}) as ld:
+                said = []
+                history.learn_repos(["a/x"], wait=0, say=said.append)     # its folder is removed, as after a real read
+            self.assertEqual(ld.called, read, said)
+
+    def test_a_fork_and_its_parent_are_one_codebase_and_a_port_counts_once(self):
+        from codelens.passes import history as H
+
+        def repo(calls, rows):
+            names = [f"added call {c}()" for c in calls]
+            return {"fix": {"label": {"commits": {"moves": names, "rows": rows}, "moves": {}}}, "uses": {}, "other": {}}
+        own = [f"own{i}()" for i in range(12)]
+        row = lambda subject: [[], 1, [[0, 1]], subject, ""]
+        inn = {"x/parent": repo(own + ["a()", "b()"], [row("patch 9.1.0001: use-after-free in the window list")]),
+               "y/fork": repo(own + ["c()"], [row("vim-patch:9.1.0001: use-after-free in the window list"),
+                                               row("Fix a crash when the list is empty")]),
+               "z/other": repo([f"z{i}()" for i in range(30)] + own[:1], [row("Fix a crash when the list is empty")])}
+        self.assertEqual(H.families(inn), [["x/parent", "y/fork"], ["z/other"]])   # 11 calls theirs alone; one all three make
+        per = H._codebases(inn, lambda syms, sub: [sub[0]])
+        self.assertEqual([len(u[2]) for u in per], [2, 1])                         # the port is one fix; another codebase's own
+        inn["y/fork"] = repo(own[:9] + ["c()"], inn["y/fork"]["fix"]["label"]["commits"]["rows"])
+        self.assertEqual(len(H.families(inn)), 3)                                  # fewer than ten shared: two codebases
 
     def test_a_cause_names_no_symptom_and_stale_only_what_is_seen(self):
         from codelens.passes.history import fix_words, subject_symptoms

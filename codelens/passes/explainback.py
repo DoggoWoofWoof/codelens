@@ -58,7 +58,8 @@ def save(d: dict) -> None:
     try:
         home().mkdir(parents=True, exist_ok=True)
         tmp = home() / "learned.json.tmp"
-        tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False), encoding="utf-8")
+        with tmp.open("w", encoding="utf-8") as f:     # written as it is made, not built whole first
+            json.dump(d, f, indent=1, ensure_ascii=False)
         tmp.replace(home() / "learned.json")
     except OSError:
         pass                            # a read-only home (the in-browser engine) keeps nothing; the page still works

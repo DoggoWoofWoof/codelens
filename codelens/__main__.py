@@ -72,6 +72,8 @@ def learn(argv):
                    "(needs the gh CLI, signed in); for one with no copy on this machine")
     a.add_argument("--commits", type=int, default=3000, help="the last this many commits of each repository")
     a.add_argument("--again", action="store_true", help="read repositories again even if nothing was pushed since the last read")
+    a.add_argument("--stale", action="store_true", help="read again every GitHub repository in the memory read with other moves than "
+                   "this version sees (stopped part way, run it again: what was read since is not read twice)")
     a.add_argument("--dry", action="store_true", help="read and check, but write nothing: see what would be added")
     a.add_argument("--review", action="store_true", help="show what the memory holds, what was held back and why, and the held-out test")
     a.add_argument("--accept", nargs="+", metavar="NAME", help="let held repositories in (owner/name, as --review lists them)")
@@ -83,9 +85,19 @@ def learn(argv):
         return show_review(review(load()))
     if args.review:
         return show_review(review(load()))
-    if not args.folders and not args.repo:
-        a.error("give folders, --repo OWNER/NAME, --review, --accept or --drop")
     say = (lambda m: print(m, flush=True))
+    if args.stale:
+        from .passes.history import reader
+        rs = (load().get("history") or {}).get("repos") or {}
+        old = [k for k, r in rs.items() if r.get("status") in ("in", "held") and r.get("read") != reader()]
+        args.repo = list(dict.fromkeys((args.repo or []) + [k for k in old if rs[k].get("pushed")]))
+        if len(old) > len([k for k in old if rs[k].get("pushed")]):
+            say(f"{len(old) - len([k for k in old if rs[k].get('pushed')])} read from folders on this machine: give their folders to read them again")
+        if not args.repo and not args.folders:
+            say("Every repository in the memory was read the way this version reads.")
+            return 0
+    if not args.folders and not args.repo:
+        a.error("give folders, --repo OWNER/NAME, --stale, --review, --accept or --drop")
     real, tmp = os.environ.get("CODELENS_HOME"), None
     if args.dry:                       # a copy of the memory, so each repository is checked against the ones before it
         import shutil
